@@ -137,3 +137,7 @@ ehthumbs.db
 *.sqlite
 *.sqlite3
 *.db
+*.dump
+*.sql
+backups/
+

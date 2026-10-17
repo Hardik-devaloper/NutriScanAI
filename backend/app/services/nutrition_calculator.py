@@ -1,0 +1,311 @@
+from typing import Dict, List, Optional, Tuple, Union
+
+from app.models.food import Food, FoodPortion
+from app.schemas.nutrition import (
+    DataConfidence,
+    IngredientNutrientBreakdown,
+    IngredientQuantityInput,
+    NutrientCompleteness,
+    RecipeNutritionSummary,
+)
+
+# Documented density lookup table in g/ml.
+# Conversions from millilitres to grams are strictly permitted ONLY when a documented density exists.
+# We NEVER assume 1 ml = 1 g for arbitrary ingredients.
+DOCUMENTED_DENSITIES: Dict[str, float] = {
+    # Dairy & liquids
+    "milk": 1.03,
+    "whole milk": 1.03,
+    "cow milk": 1.03,
+    "skimmed milk": 1.035,
+    "curd": 1.04,
+    "yogurt": 1.04,
+    "dahi": 1.04,
+    "plain curd": 1.04,
+    "whole milk curd": 1.04,
+    # Juices & citrus
+    "lemon juice": 1.03,
+    "lime juice": 1.03,
+    # Oils & fats
+    "olive oil": 0.92,
+    "oil": 0.92,
+    "mustard oil": 0.92,
+    "vegetable oil": 0.92,
+    "sunflower oil": 0.92,
+    "ghee": 0.90,
+    "butter oil": 0.90,
+    "clarified butter": 0.90,
+    # Pure water
+    "water": 1.00,
+}
+
+
+def lookup_density(ingredient_name: str) -> Optional[float]:
+    """Look up verified liquid density (g/ml) for an ingredient."""
+    norm_name = ingredient_name.lower().strip()
+    if norm_name in DOCUMENTED_DENSITIES:
+        return DOCUMENTED_DENSITIES[norm_name]
+    for key, density in DOCUMENTED_DENSITIES.items():
+        if key in norm_name:
+            return density
+    return None
+
+
+def convert_portion_to_grams(
+    ingredient_name: str,
+    quantity: float,
+    unit: str,
+    portions: Optional[List[FoodPortion]] = None,
+    preparation_state: str = "raw",
+    food_preparation_type: Optional[str] = "raw",
+) -> float:
+    """
+    Convert a measured quantity and unit into gram weight.
+    
+    Validation & Safety Rules:
+    1. Quantity must be strictly positive (> 0).
+    2. Grams ('g', 'gram', 'grams') convert directly: quantity * 1.0.
+    3. Millilitres ('ml', 'millilitre', 'millilitres', 'milliliter', 'milliliters')
+       convert to grams ONLY when a documented density is available. Never assumes 1 ml = 1 g.
+    4. Catalog portions are matched against unit_name.
+    5. Dry/raw weights are strictly distinguished from cooked weights.
+    """
+    if quantity <= 0:
+        raise ValueError(f"Quantity must be strictly positive (> 0). Received: {quantity}")
+
+    norm_unit = unit.lower().strip()
+    norm_prep = preparation_state.lower().strip()
+
+    # Distinguish raw from cooked weights:
+    # If the underlying food data is raw/dry, do not allow user to pass cooked state without conversion
+    if food_preparation_type and "raw" in food_preparation_type.lower() and norm_prep == "cooked":
+        raise ValueError(
+            f"Cannot apply raw nutrition values of '{ingredient_name}' directly to a cooked weight. "
+            "Raw and cooked states have different hydration/yield dynamics."
+        )
+
+    # 1. Direct gram measurements
+    if norm_unit in {"g", "gram", "grams"}:
+        return round(quantity * 1.0, 3)
+
+    # 2. Millilitre measurements with density check
+    if norm_unit in {"ml", "millilitre", "millilitres", "milliliter", "milliliters"}:
+        density = lookup_density(ingredient_name)
+        if density is None:
+            raise ValueError(
+                f"Cannot convert '{quantity} {unit}' for '{ingredient_name}' to grams: "
+                "no documented density available. Millilitres cannot be assumed to equal grams without verified density."
+            )
+        return round(quantity * density, 3)
+
+    # 3. Catalog portion matching
+    if portions:
+        for p in portions:
+            p_unit = p.unit_name.lower().strip()
+            # Exact match or normalized token match
+            if norm_unit == p_unit or norm_unit in p_unit or p_unit in norm_unit:
+                return round(quantity * p.gram_weight, 3)
+
+    # If portion matching failed
+    raise ValueError(
+        f"Unknown or uncalibrated portion unit '{unit}' for '{ingredient_name}'. "
+        "Available catalog units: " + (", ".join([p.unit_name for p in portions]) if portions else "None")
+    )
+
+
+def calculate_ingredient_nutrition(
+    food: Food,
+    quantity: float,
+    unit: str,
+    preparation_state: str = "raw",
+) -> IngredientNutrientBreakdown:
+    """
+    Calculate nutritional breakdown for an ingredient portion based on verified per-100g catalog values.
+    
+    Guarantees:
+    - Macros (calories, protein, carbs, fat) are scaled linearly: value_100g * (gram_weight / 100.0).
+    - Unknown optional nutrients (fiber, sugar, sodium) remain NULL (None). Never treated as zero.
+    - Data confidence reflects source confidence.
+    """
+    gram_weight = convert_portion_to_grams(
+        ingredient_name=food.name,
+        quantity=quantity,
+        unit=unit,
+        portions=food.portions,
+        preparation_state=preparation_state,
+        food_preparation_type=food.preparation_type,
+    )
+
+    factor = gram_weight / 100.0
+
+    calories = round(food.calories_per_100g * factor, 2)
+    protein = round(food.protein_per_100g * factor, 2)
+    carbs = round(food.carbs_per_100g * factor, 2)
+    fat = round(food.fat_per_100g * factor, 2)
+
+    # Strict NULL preservation for optional micronutrients
+    fiber = round(food.fiber_per_100g * factor, 2) if food.fiber_per_100g is not None else None
+    sugar = round(food.sugar_per_100g * factor, 2) if food.sugar_per_100g is not None else None
+    sodium_mg = round(food.sodium_mg_per_100g * factor, 2) if food.sodium_mg_per_100g is not None else None
+
+    return IngredientNutrientBreakdown(
+        food_id=food.id,
+        name=food.name,
+        quantity=quantity,
+        unit=unit,
+        gram_weight=gram_weight,
+        preparation_state=preparation_state,
+        data_confidence=food.data_confidence or DataConfidence.VERIFIED.value,
+        calories=calories,
+        protein=protein,
+        carbs=carbs,
+        fat=fat,
+        fiber=fiber,
+        sugar=sugar,
+        sodium_mg=sodium_mg,
+    )
+
+
+def calculate_recipe_nutrition(
+    ingredients: List[IngredientNutrientBreakdown],
+    servings: int = 1,
+) -> RecipeNutritionSummary:
+    """
+    Aggregate nutrition for a composite recipe or meal across multiple ingredients.
+    
+    Guarantees:
+    1. Zero double-counting: Each breakdown entry is counted exactly once.
+    2. Strict NULL propagation: If ANY ingredient has None for an optional nutrient (fiber, sugar, sodium),
+       the recipe's total for that nutrient evaluates to None.
+    3. NutrientCompleteness tracking: Provides transparent reporting of known subtotal, completeness status,
+       and list of ingredients missing that nutrient.
+    4. Per-serving splits: Accurately computed by dividing totals by servings (servings >= 1).
+    5. Data confidence: "calculated" if all ingredients are verified; "estimated" if any ingredient is estimated.
+    """
+    if servings < 1:
+        raise ValueError(f"Servings must be at least 1. Received: {servings}")
+
+    if not ingredients:
+        empty_completeness = NutrientCompleteness(
+            known_subtotal=0.0,
+            is_complete=True,
+            missing_count=0,
+            missing_ingredient_names=[],
+        )
+        return RecipeNutritionSummary(
+            servings=servings,
+            total_weight_g=0.0,
+            data_confidence=DataConfidence.CALCULATED.value,
+            calories=0.0,
+            protein=0.0,
+            carbs=0.0,
+            fat=0.0,
+            fiber=0.0,
+            sugar=0.0,
+            sodium_mg=0.0,
+            fiber_completeness=empty_completeness,
+            sugar_completeness=empty_completeness,
+            sodium_completeness=empty_completeness,
+            per_serving_calories=0.0,
+            per_serving_protein=0.0,
+            per_serving_carbs=0.0,
+            per_serving_fat=0.0,
+            per_serving_fiber=0.0,
+            per_serving_sugar=0.0,
+            per_serving_sodium_mg=0.0,
+            ingredients=[],
+            notes=["No ingredients provided."],
+        )
+
+    total_weight_g = round(sum(ing.gram_weight for ing in ingredients), 2)
+    calories = round(sum(ing.calories for ing in ingredients), 2)
+    protein = round(sum(ing.protein for ing in ingredients), 2)
+    carbs = round(sum(ing.carbs for ing in ingredients), 2)
+    fat = round(sum(ing.fat for ing in ingredients), 2)
+
+    # Optional micronutrients aggregation with strict NULL preservation
+    # Fiber
+    known_fiber = [ing.fiber for ing in ingredients if ing.fiber is not None]
+    missing_fiber = [ing.name for ing in ingredients if ing.fiber is None]
+    fiber_is_complete = (len(missing_fiber) == 0)
+    fiber_completeness = NutrientCompleteness(
+        known_subtotal=round(sum(known_fiber), 2),
+        is_complete=fiber_is_complete,
+        missing_count=len(missing_fiber),
+        missing_ingredient_names=missing_fiber,
+    )
+    total_fiber = fiber_completeness.known_subtotal if fiber_is_complete else None
+
+    # Sugar
+    known_sugar = [ing.sugar for ing in ingredients if ing.sugar is not None]
+    missing_sugar = [ing.name for ing in ingredients if ing.sugar is None]
+    sugar_is_complete = (len(missing_sugar) == 0)
+    sugar_completeness = NutrientCompleteness(
+        known_subtotal=round(sum(known_sugar), 2),
+        is_complete=sugar_is_complete,
+        missing_count=len(missing_sugar),
+        missing_ingredient_names=missing_sugar,
+    )
+    total_sugar = sugar_completeness.known_subtotal if sugar_is_complete else None
+
+    # Sodium
+    known_sodium = [ing.sodium_mg for ing in ingredients if ing.sodium_mg is not None]
+    missing_sodium = [ing.name for ing in ingredients if ing.sodium_mg is None]
+    sodium_is_complete = (len(missing_sodium) == 0)
+    sodium_completeness = NutrientCompleteness(
+        known_subtotal=round(sum(known_sodium), 2),
+        is_complete=sodium_is_complete,
+        missing_count=len(missing_sodium),
+        missing_ingredient_names=missing_sodium,
+    )
+    total_sodium_mg = sodium_completeness.known_subtotal if sodium_is_complete else None
+
+    # Data confidence classification
+    is_all_verified = all(
+        ing.data_confidence == DataConfidence.VERIFIED.value for ing in ingredients
+    )
+    recipe_confidence = (
+        DataConfidence.CALCULATED.value if is_all_verified else DataConfidence.ESTIMATED.value
+    )
+
+    # Per serving division
+    per_serving_calories = round(calories / servings, 2)
+    per_serving_protein = round(protein / servings, 2)
+    per_serving_carbs = round(carbs / servings, 2)
+    per_serving_fat = round(fat / servings, 2)
+    per_serving_fiber = round(total_fiber / servings, 2) if total_fiber is not None else None
+    per_serving_sugar = round(total_sugar / servings, 2) if total_sugar is not None else None
+    per_serving_sodium_mg = round(total_sodium_mg / servings, 2) if total_sodium_mg is not None else None
+
+    notes: List[str] = []
+    if not fiber_is_complete:
+        notes.append(f"Fiber is incomplete: missing values for {', '.join(missing_fiber)}.")
+    if not sugar_is_complete:
+        notes.append(f"Sugar is incomplete: missing values for {', '.join(missing_sugar)}.")
+    if not sodium_is_complete:
+        notes.append(f"Sodium is incomplete: missing values for {', '.join(missing_sodium)}.")
+
+    return RecipeNutritionSummary(
+        servings=servings,
+        total_weight_g=total_weight_g,
+        data_confidence=recipe_confidence,
+        calories=calories,
+        protein=protein,
+        carbs=carbs,
+        fat=fat,
+        fiber=total_fiber,
+        sugar=total_sugar,
+        sodium_mg=total_sodium_mg,
+        fiber_completeness=fiber_completeness,
+        sugar_completeness=sugar_completeness,
+        sodium_completeness=sodium_completeness,
+        per_serving_calories=per_serving_calories,
+        per_serving_protein=per_serving_protein,
+        per_serving_carbs=per_serving_carbs,
+        per_serving_fat=per_serving_fat,
+        per_serving_fiber=per_serving_fiber,
+        per_serving_sugar=per_serving_sugar,
+        per_serving_sodium_mg=per_serving_sodium_mg,
+        ingredients=ingredients,
+        notes=notes,
+    )

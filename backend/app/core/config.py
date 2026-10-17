@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from typing import Optional
 
 from pydantic import Field, ValidationError
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -24,6 +25,15 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = Field(True, description="Enable or disable endpoint rate limiting")
     behind_trusted_proxy: bool = Field(False, description="Set True only when behind a verified reverse proxy")
     trusted_proxies: list[str] = Field(default_factory=list, description="IP addresses of trusted reverse proxies")
+
+    # AI Recipe Generator Configuration (Checkpoint D)
+    ai_provider: str = Field("gemini", description="AI provider to use ('gemini')")
+    gemini_api_key: Optional[str] = Field(None, description="API key for Google Gemini")
+    ai_model_name: str = Field("gemini-2.5-flash", description="Configured Gemini model name")
+    ai_timeout_seconds: int = Field(15, description="Timeout in seconds for AI generation")
+    ai_max_retries: int = Field(1, description="Max retry attempts for AI provider calls")
+    rate_limit_recipe_requests: int = Field(5, description="Max recipe generation requests per user per window")
+    rate_limit_recipe_window_seconds: int = Field(60, description="Window duration in seconds for recipe generation")
 
     # CORS configuration
     cors_origins: list[str] = Field(
