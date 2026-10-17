@@ -2,8 +2,8 @@
  * NutriScan AI - Main Application Entry Point
  *
  * Root container mounting the AuthProvider, session restoration,
- * conditional authentication navigation (Login / Register), and the
- * interactive Home Dashboard.
+ * conditional authentication navigation (Login / Register / Onboarding),
+ * network retry handling, and the interactive Home Dashboard.
  */
 
 import React, { useState } from 'react';
@@ -19,6 +19,8 @@ import { AuthProvider, useAuth } from './src/context/AuthContext';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { RegisterScreen } from './src/screens/RegisterScreen';
+import { OnboardingScreen } from './src/screens/OnboardingScreen';
+import { Button } from './src/components/Button';
 import { colors } from './src/theme/colors';
 import { radii, spacing } from './src/theme/spacing';
 import { typography } from './src/theme/typography';
@@ -26,7 +28,14 @@ import { typography } from './src/theme/typography';
 type AuthScreen = 'login' | 'register';
 
 const MainAppContent: React.FC = () => {
-  const { user, isGuestMode, isLoading } = useAuth();
+  const {
+    user,
+    isGuestMode,
+    isLoading,
+    hasCompletedOnboarding,
+    profileError,
+    retryProfileLoad,
+  } = useAuth();
   const [authScreen, setAuthScreen] = useState<AuthScreen>('login');
 
   // Loading state while restoring secure session from storage
@@ -52,8 +61,45 @@ const MainAppContent: React.FC = () => {
     );
   }
 
-  // If user is authenticated or exploring in guest preview mode, show Dashboard
-  if (user || isGuestMode) {
+  // Network / server connection error during session restore (Requirement 5)
+  // Preserves user session without silent failure or fallback
+  if (user && profileError && !isGuestMode) {
+    return (
+      <SafeAreaView style={styles.splashContainer}>
+        <View style={styles.splashCard}>
+          <View style={[styles.splashBrandBadge, { backgroundColor: '#FEF3C7' }]}>
+            <Text style={styles.splashBadgeIcon}>📡</Text>
+          </View>
+          <Text style={styles.splashTitle}>Connection Error</Text>
+          <Text
+            style={[
+              styles.splashTagline,
+              { marginBottom: spacing.lg, textAlign: 'center', paddingHorizontal: spacing.md },
+            ]}
+          >
+            {profileError}
+          </Text>
+          <Button
+            title="Retry Connection"
+            variant="primary"
+            onPress={retryProfileLoad}
+          />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  // Authenticated user routing
+  if (user) {
+    // If onboarding is not completed, route to OnboardingScreen
+    if (!hasCompletedOnboarding && !isGuestMode) {
+      return <OnboardingScreen />;
+    }
+    return <HomeScreen />;
+  }
+
+  // Guest preview mode
+  if (isGuestMode) {
     return <HomeScreen />;
   }
 
@@ -91,6 +137,7 @@ const styles = StyleSheet.create({
   splashCard: {
     alignItems: 'center',
     justifyContent: 'center',
+    maxWidth: 340,
   },
   splashBrandBadge: {
     width: 64,
@@ -100,33 +147,31 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginBottom: spacing.md,
-    borderWidth: 2,
-    borderColor: colors.primary.base,
   },
   splashBadgeIcon: {
     fontSize: 32,
   },
   splashTitle: {
-    ...typography.display,
-    fontSize: 28,
-    color: colors.primary.base,
+    ...typography.headlineMedium,
+    color: colors.text.primary,
     fontWeight: '800',
     letterSpacing: -0.5,
   },
   splashTitleAi: {
-    color: colors.macros.protein.main,
+    color: colors.primary.base,
   },
   splashTagline: {
-    ...typography.caption,
+    ...typography.bodyMedium,
     color: colors.text.secondary,
-    marginTop: 4,
-    marginBottom: spacing.xxl,
+    marginTop: spacing.xs,
   },
   splashSpinner: {
-    marginBottom: spacing.sm,
+    marginTop: spacing.xl,
+    marginBottom: spacing.md,
   },
   splashLoadingText: {
-    ...typography.callout,
+    ...typography.bodySmall,
     color: colors.text.muted,
+    letterSpacing: 0.2,
   },
 });

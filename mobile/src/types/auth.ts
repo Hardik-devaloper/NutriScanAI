@@ -2,6 +2,12 @@
  * NutriScan AI - Authentication Type Definitions
  */
 
+import {
+  ProfileCreatePayload,
+  ProfileUpdatePayload,
+  UserProfile,
+} from './profile';
+
 export interface AuthUser {
   id: number;
   email: string;
@@ -33,13 +39,19 @@ export interface ApiErrorResponse {
 export interface AuthContextType {
   user: AuthUser | null;
   token: string | null;
+  profile: UserProfile | null;
+  hasCompletedOnboarding: boolean;
   isLoading: boolean;
   isSubmitting: boolean;
   error: string | null;
+  profileError: string | null;
   storageWarning: string | null;
   login: (payload: LoginPayload) => Promise<boolean>;
   register: (payload: RegisterPayload) => Promise<boolean>;
   logout: () => Promise<void>;
+  saveProfile: (payload: ProfileCreatePayload) => Promise<boolean>;
+  updateProfile: (payload: ProfileUpdatePayload) => Promise<boolean>;
+  retryProfileLoad: () => Promise<void>;
   clearError: () => void;
   clearStorageWarning: () => void;
   isGuestMode: boolean;

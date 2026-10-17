@@ -12,6 +12,11 @@ import {
   LoginPayload,
   RegisterPayload,
 } from '../types/auth';
+import {
+  ProfileCreatePayload,
+  ProfileUpdatePayload,
+  UserProfile,
+} from '../types/profile';
 
 /**
  * Standardized API error parser
@@ -172,5 +177,75 @@ export const authApi = {
     } catch {
       return false;
     }
+  },
+};
+
+export const profileApi = {
+  /**
+   * Retrieve the current authenticated user's profile
+   */
+  async getProfile(token: string): Promise<UserProfile> {
+    const url = `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.PROFILE_ME}`;
+    const response = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+
+  /**
+   * Create profile (onboarding)
+   */
+  async createProfile(
+    token: string,
+    payload: ProfileCreatePayload
+  ): Promise<UserProfile> {
+    const url = `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.PROFILE_ME}`;
+    const response = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+
+  /**
+   * Partial update of profile
+   */
+  async updateProfile(
+    token: string,
+    payload: ProfileUpdatePayload
+  ): Promise<UserProfile> {
+    const url = `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.PROFILE_ME}`;
+    const response = await fetchWithTimeout(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
   },
 };

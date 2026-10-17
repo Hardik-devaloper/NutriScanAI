@@ -16,6 +16,8 @@ import React, { useState } from 'react';
 import {
   View,
   Text,
+  TextInput,
+  TouchableOpacity,
   ScrollView,
   StyleSheet,
   SafeAreaView,
@@ -37,6 +39,11 @@ import {
   NavigationTab,
   calculateMealTotals,
 } from '../types/nutrition';
+import {
+  ActivityLevel,
+  DietaryPreference,
+  FitnessGoal,
+} from '../types/profile';
 import { SAMPLE_DAILY_SUMMARY, EMPTY_DAILY_SUMMARY } from '../data/sampleData';
 import { MacroProgress } from '../components/MacroProgress';
 import { MealCard } from '../components/MealCard';
@@ -49,8 +56,94 @@ import { BottomTabBar } from '../components/BottomTabBar';
 import { Button } from '../components/Button';
 import { useAuth } from '../context/AuthContext';
 
+const formatDietary = (diet?: string) => {
+  if (!diet) return 'Not set';
+  return diet.charAt(0).toUpperCase() + diet.slice(1).replace('_', ' ');
+};
+
+const formatActivity = (level?: string) => {
+  if (!level) return 'Not set';
+  const map: Record<string, string> = {
+    sedentary: 'Sedentary',
+    lightly_active: 'Lightly Active',
+    moderately_active: 'Moderately Active',
+    very_active: 'Very Active',
+  };
+  return map[level] || level;
+};
+
+const formatGoal = (goal?: string) => {
+  if (!goal) return 'Not set';
+  const map: Record<string, string> = {
+    weight_loss: 'Weight Loss',
+    muscle_gain: 'Muscle Gain',
+    maintenance: 'Maintain Weight',
+    healthy_lifestyle: 'Healthy Lifestyle',
+  };
+  return map[goal] || goal;
+};
+
+const getBmiCategory = (bmi?: number) => {
+  if (!bmi) return '';
+  if (bmi < 18.5) return 'Underweight';
+  if (bmi < 25.0) return 'Healthy range';
+  if (bmi < 30.0) return 'Overweight';
+  return 'Higher range';
+};
+
 export const HomeScreen: React.FC = () => {
-  const { user, logout, isGuestMode, setGuestMode, storageWarning } = useAuth();
+  const {
+    user,
+    logout,
+    isGuestMode,
+    setGuestMode,
+    storageWarning,
+    profile,
+    updateProfile,
+    isSubmitting,
+  } = useAuth();
+
+  // Edit profile modal state
+  const [editProfileVisible, setEditProfileVisible] = useState(false);
+  const [editWeight, setEditWeight] = useState('');
+  const [editDiet, setEditDiet] = useState<DietaryPreference>('omnivore');
+  const [editActivity, setEditActivity] = useState<ActivityLevel>('moderately_active');
+  const [editGoal, setEditGoal] = useState<FitnessGoal>('healthy_lifestyle');
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const openEditProfile = () => {
+    if (profile) {
+      setEditWeight(profile.weight_kg ? profile.weight_kg.toString() : '');
+      setEditDiet(profile.dietary_preference || 'omnivore');
+      setEditActivity(profile.activity_level || 'moderately_active');
+      setEditGoal(profile.fitness_goal || 'healthy_lifestyle');
+    }
+    setEditError(null);
+    setEditProfileVisible(true);
+  };
+
+  const handleSaveEditProfile = async () => {
+    const parsedWeight = parseFloat(editWeight.trim());
+    if (isNaN(parsedWeight) || parsedWeight < 20 || parsedWeight > 400) {
+      setEditError('Please enter a valid weight (20 to 400 kg).');
+      return;
+    }
+    const success = await updateProfile({
+      weight_kg: parsedWeight,
+      dietary_preference: editDiet,
+      activity_level: editActivity,
+      fitness_goal: editGoal,
+    });
+    if (success) {
+      setEditProfileVisible(false);
+    }
+  };
+
+  const handleWithdrawConsent = async () => {
+    await updateProfile({
+      health_data_consent: false,
+    });
+  };
 
   // Active daily summary state (starts with sample data)
   const [dailyData, setDailyData] = useState<DailySummary>(SAMPLE_DAILY_SUMMARY);
@@ -421,7 +514,9 @@ export const HomeScreen: React.FC = () => {
                 <View style={styles.profileDetailRow}>
                   <Text style={styles.profileDetailLabel}>Daily Target</Text>
                   <Text style={styles.profileDetailValue}>
-                    {dailyData.calories.target.toLocaleString()} kcal
+                    {profile?.estimated_daily_calories
+                      ? `${profile.estimated_daily_calories.toLocaleString()} kcal (estimated)`
+                      : `${dailyData.calories.target.toLocaleString()} kcal`}
                   </Text>
                 </View>
 
@@ -435,8 +530,161 @@ export const HomeScreen: React.FC = () => {
                 </View>
               </View>
 
+              {/* Physical Metrics & Health Profile */}
+              {profile && (
+                <View style={styles.profileDetailsCard}>
+                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.sm }}>
+                    <Text style={styles.profileDetailsTitle}>Body Metrics & Nutrition</Text>
+                    <TouchableOpacity
+                      onPress={openEditProfile}
+                      style={{ paddingHorizontal: spacing.sm, paddingVertical: 4 }}
+                      accessibilityLabel="Edit profile button"
+                    >
+                      <Text style={{ color: colors.primary.base, fontWeight: '700', fontSize: 14 }}>
+                        ✏️ Edit
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <View style={styles.profileDetailRow}>
+                    <Text style={styles.profileDetailLabel}>Age</Text>
+                    <Text style={styles.profileDetailValue}>{profile.age} years (Adult)</Text>
+                  </View>
+                  <View style={styles.profileDetailDivider} />
+
+                  <View style={styles.profileDetailRow}>
+                    <Text style={styles.profileDetailLabel}>Height</Text>
+                    <Text style={styles.profileDetailValue}>{profile.height_cm} cm</Text>
+                  </View>
+                  <View style={styles.profileDetailDivider} />
+
+                  <View style={styles.profileDetailRow}>
+                    <Text style={styles.profileDetailLabel}>Weight</Text>
+                    <Text style={styles.profileDetailValue}>{profile.weight_kg} kg</Text>
+                  </View>
+                  <View style={styles.profileDetailDivider} />
+
+                  <View style={styles.profileDetailRow}>
+                    <Text style={styles.profileDetailLabel}>Body Mass Index (BMI)</Text>
+                    <Text style={styles.profileDetailValue}>
+                      {profile.bmi ? `${profile.bmi} (${getBmiCategory(profile.bmi)})` : 'N/A'}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 11, color: colors.text.muted, marginTop: 2, marginBottom: spacing.xs }}>
+                    * BMI and calorie targets are non-diagnostic estimates.
+                  </Text>
+                  <View style={styles.profileDetailDivider} />
+
+                  <View style={styles.profileDetailRow}>
+                    <Text style={styles.profileDetailLabel}>Dietary Preference</Text>
+                    <Text style={styles.profileDetailValue}>{formatDietary(profile.dietary_preference)}</Text>
+                  </View>
+                  <View style={styles.profileDetailDivider} />
+
+                  <View style={styles.profileDetailRow}>
+                    <Text style={styles.profileDetailLabel}>Activity Level</Text>
+                    <Text style={styles.profileDetailValue}>{formatActivity(profile.activity_level)}</Text>
+                  </View>
+                  <View style={styles.profileDetailDivider} />
+
+                  <View style={styles.profileDetailRow}>
+                    <Text style={styles.profileDetailLabel}>Fitness Goal</Text>
+                    <Text style={styles.profileDetailValue}>{formatGoal(profile.fitness_goal)}</Text>
+                  </View>
+                </View>
+              )}
+
+              {/* Allergies & Sensitive Health Data Card */}
+              {profile && (
+                <View style={styles.profileDetailsCard}>
+                  <Text style={styles.profileDetailsTitle}>Allergies & Food Safety</Text>
+
+                  {profile.health_data_consent ? (
+                    <>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: spacing.sm }}>
+                        <Text style={{ color: colors.primary.base, fontWeight: '700', fontSize: 13 }}>
+                          ✓ Health Data Consent Active
+                        </Text>
+                      </View>
+
+                      {profile.allergies && profile.allergies.length > 0 ? (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: spacing.md }}>
+                          {profile.allergies.map((allergy) => (
+                            <View
+                              key={allergy}
+                              style={{
+                                backgroundColor: '#FEF3C7',
+                                borderColor: '#F59E0B',
+                                borderWidth: 1,
+                                borderRadius: radii.full,
+                                paddingHorizontal: spacing.sm,
+                                paddingVertical: 4,
+                              }}
+                            >
+                              <Text style={{ color: '#B45309', fontWeight: '700', fontSize: 12 }}>
+                                ⚠️ {allergy}
+                              </Text>
+                            </View>
+                          ))}
+                        </View>
+                      ) : (
+                        <Text style={[styles.profileDetailLabel, { marginBottom: spacing.md }]}>
+                          No allergies recorded.
+                        </Text>
+                      )}
+
+                      {profile.health_conditions && profile.health_conditions.length > 0 && (
+                        <View style={{ marginBottom: spacing.md }}>
+                          <Text style={[styles.profileDetailLabel, { fontWeight: '600', marginBottom: 2 }]}>
+                            Health Notes:
+                          </Text>
+                          {profile.health_conditions.map((cond, idx) => (
+                            <Text key={idx} style={[styles.profileDetailValue, { fontSize: 13 }]}>
+                              • {cond}
+                            </Text>
+                          ))}
+                        </View>
+                      )}
+
+                      <TouchableOpacity
+                        onPress={handleWithdrawConsent}
+                        style={{
+                          backgroundColor: '#FEF2F2',
+                          borderColor: '#F87171',
+                          borderWidth: 1,
+                          borderRadius: radii.md,
+                          padding: spacing.sm,
+                          alignItems: 'center',
+                          marginTop: spacing.xs,
+                        }}
+                        accessibilityLabel="Withdraw health consent"
+                      >
+                        <Text style={{ color: '#DC2626', fontWeight: '600', fontSize: 12 }}>
+                          Withdraw Consent & Delete Health Data
+                        </Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : (
+                    <Text style={[styles.profileDetailLabel, { lineHeight: 20 }]}>
+                      Health data consent is not active. No allergies or health conditions are stored.
+                    </Text>
+                  )}
+                </View>
+              )}
+
               {/* Action Buttons */}
               <View style={styles.profileActions}>
+                {profile && (
+                  <Button
+                    title="Edit Body & Nutrition Profile"
+                    variant="outline"
+                    fullWidth
+                    onPress={openEditProfile}
+                    style={{ marginBottom: spacing.sm }}
+                    accessibilityLabel="Edit body and nutrition profile"
+                  />
+                )}
+
                 <Button
                   title="Return to Dashboard"
                   variant="primary"
@@ -575,6 +823,153 @@ export const HomeScreen: React.FC = () => {
               style={{ marginTop: spacing.md }}
               onPress={() => setAiCoachVisible(false)}
             />
+          </View>
+        </View>
+      </Modal>
+
+      {/* Edit Profile Modal */}
+      <Modal
+        visible={editProfileVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setEditProfileVisible(false)}
+      >
+        <View style={styles.dialogOverlay}>
+          <View style={styles.editModalCard}>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: spacing.xs }}>
+                <Text style={styles.editModalTitle}>Edit Profile</Text>
+                <Pressable
+                  onPress={() => setEditProfileVisible(false)}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  accessibilityLabel="Close edit profile modal"
+                >
+                  <Text style={{ fontSize: 18, color: colors.text.muted, fontWeight: '700' }}>✕</Text>
+                </Pressable>
+              </View>
+              <Text style={styles.editModalSubtitle}>
+                Update your current weight, activity level, or nutrition goals.
+              </Text>
+
+              {editError && (
+                <View style={[styles.profileWarningBanner, { borderColor: '#F87171', backgroundColor: '#FEF2F2' }]}>
+                  <Text style={[styles.profileWarningText, { color: '#DC2626' }]}>
+                    ⚠️ {editError}
+                  </Text>
+                </View>
+              )}
+
+              <Text style={styles.profileDetailLabel}>Current Weight (kg)</Text>
+              <TextInput
+                style={styles.modalInput}
+                placeholder="e.g. 72"
+                placeholderTextColor={colors.text.muted}
+                keyboardType="numeric"
+                value={editWeight}
+                onChangeText={(text) => {
+                  setEditWeight(text);
+                  setEditError(null);
+                }}
+                maxLength={5}
+                accessibilityLabel="Edit weight in kilograms"
+              />
+
+              <Text style={styles.profileDetailLabel}>Dietary Preference</Text>
+              <View style={styles.modalChipRow}>
+                {(
+                  [
+                    ['omnivore', 'Omnivore'],
+                    ['vegetarian', 'Vegetarian'],
+                    ['vegan', 'Vegan'],
+                    ['eggitarian', 'Eggitarian'],
+                    ['pescatarian', 'Pescatarian'],
+                    ['keto', 'Keto'],
+                    ['other', 'Other'],
+                  ] as [DietaryPreference, string][]
+                ).map(([val, label]) => (
+                  <TouchableOpacity
+                    key={val}
+                    style={[
+                      styles.modalChip,
+                      editDiet === val && styles.modalChipActive,
+                    ]}
+                    onPress={() => setEditDiet(val)}
+                  >
+                    <Text style={[styles.modalChipText, editDiet === val && styles.modalChipTextActive]}>
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.profileDetailLabel}>Activity Level</Text>
+              <View style={styles.modalChipRow}>
+                {(
+                  [
+                    ['sedentary', 'Sedentary'],
+                    ['lightly_active', 'Lightly Active'],
+                    ['moderately_active', 'Moderately Active'],
+                    ['very_active', 'Very Active'],
+                  ] as [ActivityLevel, string][]
+                ).map(([val, label]) => (
+                  <TouchableOpacity
+                    key={val}
+                    style={[
+                      styles.modalChip,
+                      editActivity === val && styles.modalChipActive,
+                    ]}
+                    onPress={() => setEditActivity(val)}
+                  >
+                    <Text style={[styles.modalChipText, editActivity === val && styles.modalChipTextActive]}>
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.profileDetailLabel}>Fitness Goal</Text>
+              <View style={styles.modalChipRow}>
+                {(
+                  [
+                    ['weight_loss', 'Weight Loss'],
+                    ['muscle_gain', 'Muscle Gain'],
+                    ['maintenance', 'Maintenance'],
+                    ['healthy_lifestyle', 'Healthy Lifestyle'],
+                  ] as [FitnessGoal, string][]
+                ).map(([val, label]) => (
+                  <TouchableOpacity
+                    key={val}
+                    style={[
+                      styles.modalChip,
+                      editGoal === val && styles.modalChipActive,
+                    ]}
+                    onPress={() => setEditGoal(val)}
+                  >
+                    <Text style={[styles.modalChipText, editGoal === val && styles.modalChipTextActive]}>
+                      {label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Button
+                title={isSubmitting ? 'Saving...' : 'Save Changes'}
+                variant="primary"
+                fullWidth
+                disabled={isSubmitting}
+                onPress={handleSaveEditProfile}
+                accessibilityLabel="Save profile changes"
+              />
+
+              <Button
+                title="Cancel"
+                variant="outline"
+                fullWidth
+                onPress={() => setEditProfileVisible(false)}
+                style={{ marginTop: spacing.xs + 2 }}
+                accessibilityLabel="Cancel editing profile"
+              />
+            </ScrollView>
           </View>
         </View>
       </Modal>
@@ -923,5 +1318,64 @@ const styles = StyleSheet.create({
     color: '#92400E',
     fontWeight: '600',
     lineHeight: 18,
+  },
+  editModalCard: {
+    width: '100%',
+    maxWidth: 380,
+    backgroundColor: colors.background.card,
+    borderRadius: radii.xl,
+    padding: spacing.lg,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    ...shadows.elevated,
+    maxHeight: '85%',
+  },
+  editModalTitle: {
+    ...typography.h2,
+    color: colors.text.primary,
+    marginBottom: spacing.xs,
+  },
+  editModalSubtitle: {
+    ...typography.caption,
+    color: colors.text.muted,
+    marginBottom: spacing.md,
+  },
+  modalInput: {
+    backgroundColor: colors.background.subtle,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    ...typography.body,
+    color: colors.text.primary,
+    marginBottom: spacing.md,
+  },
+  modalChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginBottom: spacing.md,
+  },
+  modalChip: {
+    backgroundColor: colors.background.subtle,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    borderRadius: radii.full,
+    paddingHorizontal: spacing.sm + 4,
+    paddingVertical: 6,
+  },
+  modalChipActive: {
+    backgroundColor: colors.primary.soft,
+    borderColor: colors.primary.base,
+  },
+  modalChipText: {
+    ...typography.caption,
+    color: colors.text.secondary,
+    fontWeight: '500',
+  },
+  modalChipTextActive: {
+    color: colors.primary.base,
+    fontWeight: '700',
   },
 });
