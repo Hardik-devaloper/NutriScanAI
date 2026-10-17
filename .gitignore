@@ -136,3 +136,4 @@ ehthumbs.db
 *.bak
 *.sqlite
 *.sqlite3
+*.db

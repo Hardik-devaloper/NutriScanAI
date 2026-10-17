@@ -47,12 +47,25 @@ import { AddFoodModal } from '../components/AddFoodModal';
 import { StateSwitcher } from '../components/StateSwitcher';
 import { BottomTabBar } from '../components/BottomTabBar';
 import { Button } from '../components/Button';
+import { useAuth } from '../context/AuthContext';
 
 export const HomeScreen: React.FC = () => {
+  const { user, logout, isGuestMode, setGuestMode, storageWarning } = useAuth();
+
   // Active daily summary state (starts with sample data)
   const [dailyData, setDailyData] = useState<DailySummary>(SAMPLE_DAILY_SUMMARY);
   const [dashboardMode, setDashboardMode] = useState<DashboardMode>('normal');
   const [activeTab, setActiveTab] = useState<NavigationTab>('home');
+
+  const greetingName = user?.full_name
+    ? user.full_name.trim().split(' ')[0]
+    : isGuestMode
+    ? 'Guest'
+    : 'Alex';
+
+  const avatarLetter = (
+    user?.full_name ? user.full_name.trim().charAt(0) : isGuestMode ? 'G' : 'A'
+  ).toUpperCase();
 
   // Modal states
   const [addFoodVisible, setAddFoodVisible] = useState(false);
@@ -204,7 +217,7 @@ export const HomeScreen: React.FC = () => {
                 </View>
                 <Text style={styles.brandName}>NutriScan<Text style={styles.brandAi}>AI</Text></Text>
               </View>
-              <Text style={styles.greetingText}>Good morning, Alex</Text>
+              <Text style={styles.greetingText}>Good morning, {greetingName}</Text>
               <Text style={styles.dateSubtext}>{dailyData.date}</Text>
             </View>
 
@@ -218,7 +231,7 @@ export const HomeScreen: React.FC = () => {
               accessibilityRole="button"
               accessibilityLabel="View profile"
             >
-              <Text style={styles.profileAvatarText}>A</Text>
+              <Text style={styles.profileAvatarText}>{avatarLetter}</Text>
             </Pressable>
           </View>
 
@@ -340,20 +353,120 @@ export const HomeScreen: React.FC = () => {
             </View>
           )}
 
-          {/* Placeholder for Profile tab */}
+          {/* User Profile & Account Management Tab */}
           {activeTab === 'profile' && (
-            <View style={styles.tabPlaceholderContainer}>
-              <Text style={styles.tabPlaceholderIcon}>👤</Text>
-              <Text style={styles.tabPlaceholderTitle}>User Profile & Goals</Text>
-              <Text style={styles.tabPlaceholderDesc}>
-                Manage body metrics, dietary restrictions, and daily calorie targets.
-              </Text>
-              <Button
-                title="Return to Dashboard"
-                variant="primary"
-                onPress={() => setActiveTab('home')}
-                style={{ marginTop: spacing.lg }}
-              />
+            <View style={styles.profileContainer}>
+              {/* Profile Card */}
+              <View style={styles.profileCard}>
+                <View style={styles.profileAvatarLarge}>
+                  <Text style={styles.profileAvatarLargeText}>{avatarLetter}</Text>
+                </View>
+                <Text style={styles.profileName}>
+                  {user?.full_name || (isGuestMode ? 'Guest Explorer' : 'Alex Morgan')}
+                </Text>
+                <Text style={styles.profileEmail}>
+                  {user?.email || (isGuestMode ? 'guest@nutriscan.local' : 'alex.morgan@example.com')}
+                </Text>
+
+                <View style={styles.profileBadgeRow}>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      isGuestMode ? styles.statusBadgeGuest : styles.statusBadgeActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.statusBadgeText,
+                        isGuestMode
+                          ? styles.statusBadgeGuestText
+                          : styles.statusBadgeActiveText,
+                      ]}
+                    >
+                      {isGuestMode
+                        ? 'Guest Preview'
+                        : user?.is_active
+                        ? 'Active Member'
+                        : 'Verified Member'}
+                    </Text>
+                  </View>
+                </View>
+              </View>
+
+              {/* Account Details */}
+              <View style={styles.profileDetailsCard}>
+                <Text style={styles.profileDetailsTitle}>Account & Health Profile</Text>
+
+                <View style={styles.profileDetailRow}>
+                  <Text style={styles.profileDetailLabel}>Session Status</Text>
+                  <Text style={styles.profileDetailValue}>
+                    {user
+                      ? storageWarning
+                        ? 'Temporary (Volatile)'
+                        : 'Hardware Secured (Keystore)'
+                      : 'Guest Mode'}
+                  </Text>
+                </View>
+
+                {storageWarning && (
+                  <View style={styles.profileWarningBanner}>
+                    <Text style={styles.profileWarningText}>
+                      ⚠️ {storageWarning}
+                    </Text>
+                  </View>
+                )}
+
+                <View style={styles.profileDetailDivider} />
+
+                <View style={styles.profileDetailRow}>
+                  <Text style={styles.profileDetailLabel}>Daily Target</Text>
+                  <Text style={styles.profileDetailValue}>
+                    {dailyData.calories.target.toLocaleString()} kcal
+                  </Text>
+                </View>
+
+                <View style={styles.profileDetailDivider} />
+
+                <View style={styles.profileDetailRow}>
+                  <Text style={styles.profileDetailLabel}>Streak</Text>
+                  <Text style={styles.profileDetailValue}>
+                    {dailyData.streakDays} days active 🔥
+                  </Text>
+                </View>
+              </View>
+
+              {/* Action Buttons */}
+              <View style={styles.profileActions}>
+                <Button
+                  title="Return to Dashboard"
+                  variant="primary"
+                  fullWidth
+                  onPress={() => setActiveTab('home')}
+                  style={{ marginBottom: spacing.md }}
+                />
+
+                {user ? (
+                  <Button
+                    title="Log Out"
+                    variant="danger"
+                    fullWidth
+                    onPress={async () => {
+                      await logout();
+                    }}
+                    accessibilityLabel="Log out of account"
+                  />
+                ) : (
+                  <Button
+                    title="Sign In or Register"
+                    variant="outline"
+                    fullWidth
+                    onPress={() => {
+                      setGuestMode(false);
+                    }}
+                    accessibilityLabel="Sign in or register an account"
+                  />
+                )}
+              </View>
             </View>
           )}
         </ScrollView>
@@ -691,5 +804,124 @@ const styles = StyleSheet.create({
     ...typography.callout,
     color: colors.text.primary,
     lineHeight: 20,
+  },
+  profileContainer: {
+    width: '100%',
+    marginTop: spacing.md,
+    gap: spacing.lg,
+  },
+  profileCard: {
+    backgroundColor: colors.background.card,
+    borderRadius: radii.xl,
+    padding: spacing.xl,
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    ...shadows.subtle,
+  },
+  profileAvatarLarge: {
+    width: 72,
+    height: 72,
+    borderRadius: radii.full,
+    backgroundColor: colors.primary.soft,
+    borderWidth: 2.5,
+    borderColor: colors.primary.base,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: spacing.md,
+  },
+  profileAvatarLargeText: {
+    ...typography.h1,
+    color: colors.primary.base,
+    fontWeight: '800',
+  },
+  profileName: {
+    ...typography.h2,
+    color: colors.text.primary,
+    textAlign: 'center',
+    marginBottom: 4,
+  },
+  profileEmail: {
+    ...typography.callout,
+    color: colors.text.secondary,
+    textAlign: 'center',
+    marginBottom: spacing.md,
+  },
+  profileBadgeRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
+  statusBadge: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+    borderRadius: radii.full,
+  },
+  statusBadgeText: {
+    ...typography.caption,
+    fontWeight: '700',
+  },
+  statusBadgeActive: {
+    backgroundColor: colors.primary.soft,
+  },
+  statusBadgeActiveText: {
+    color: colors.primary.dark,
+  },
+  statusBadgeGuest: {
+    backgroundColor: colors.background.subtle,
+  },
+  statusBadgeGuestText: {
+    color: colors.text.secondary,
+  },
+  profileDetailsCard: {
+    backgroundColor: colors.background.card,
+    borderRadius: radii.xl,
+    padding: spacing.lg,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    ...shadows.subtle,
+  },
+  profileDetailsTitle: {
+    ...typography.h3,
+    color: colors.text.primary,
+    marginBottom: spacing.md,
+  },
+  profileDetailRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: spacing.xs + 2,
+  },
+  profileDetailLabel: {
+    ...typography.body,
+    color: colors.text.secondary,
+  },
+  profileDetailValue: {
+    ...typography.callout,
+    color: colors.text.primary,
+    fontWeight: '600',
+  },
+  profileDetailDivider: {
+    height: 1,
+    backgroundColor: colors.background.border,
+    marginVertical: spacing.xs,
+  },
+  profileActions: {
+    width: '100%',
+    marginTop: spacing.xs,
+    marginBottom: spacing.xl,
+  },
+  profileWarningBanner: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    borderRadius: radii.md,
+    padding: spacing.sm + 2,
+    marginVertical: spacing.xs,
+  },
+  profileWarningText: {
+    ...typography.caption,
+    color: '#92400E',
+    fontWeight: '600',
+    lineHeight: 18,
   },
 });

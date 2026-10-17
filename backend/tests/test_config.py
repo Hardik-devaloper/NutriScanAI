@@ -24,6 +24,8 @@ class TestConfiguration(unittest.TestCase):
         self.assertEqual(settings.rate_limit_auth_window_seconds, 60)
         self.assertTrue(settings.rate_limit_enabled)
         self.assertFalse(settings.behind_trusted_proxy)
+        self.assertIsInstance(settings.cors_origins, list)
+        self.assertIn("http://localhost:8081", settings.cors_origins)
 
     def test_missing_required_configuration_raises_safe_error(self):
         """Verify missing configuration raises understandable error without leaking credentials."""

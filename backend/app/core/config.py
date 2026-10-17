@@ -25,6 +25,19 @@ class Settings(BaseSettings):
     behind_trusted_proxy: bool = Field(False, description="Set True only when behind a verified reverse proxy")
     trusted_proxies: list[str] = Field(default_factory=list, description="IP addresses of trusted reverse proxies")
 
+    # CORS configuration
+    cors_origins: list[str] = Field(
+        default_factory=lambda: [
+            "http://localhost:8081",
+            "http://127.0.0.1:8081",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+        ],
+        description="Allowed CORS origins for local development and clients",
+    )
+
     model_config = SettingsConfigDict(
         env_file_encoding="utf-8",
         extra="ignore",

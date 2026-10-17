@@ -1,0 +1,27 @@
+/**
+ * NutriScan AI - API Configuration
+ *
+ * Centralized API endpoints and network configurations.
+ * On Android Emulator, '10.0.2.2' maps to the host machine's loopback interface.
+ * When reverse port forwarding is active (`adb reverse tcp:8000 tcp:8000`),
+ * '127.0.0.1' or 'localhost' is also reachable.
+ */
+
+import { Platform } from 'react-native';
+
+const DEV_API_HOST = Platform.select({
+  android: 'http://10.0.2.2:8000',
+  default: 'http://localhost:8000',
+});
+
+export const API_CONFIG = {
+  // Configurable base URL with Android emulator compatibility
+  BASE_URL: DEV_API_HOST,
+  TIMEOUT_MS: 10000,
+  ENDPOINTS: {
+    REGISTER: '/api/v1/auth/register',
+    LOGIN: '/api/v1/auth/login',
+    ME: '/api/v1/auth/me',
+    HEALTH: '/health',
+  },
+};
