@@ -1,0 +1,138 @@
+# ==============================================================================
+# NutriScan AI - Root .gitignore
+# Covers Python, FastAPI, Expo, React Native, Android builds, and secret files
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Environment and Secret Files (CRITICAL)
+# ------------------------------------------------------------------------------
+*.env
+*.env.*
+.env
+.env.*
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+!.env.example
+!*.env.example
+
+# Private keys, certificates, and credentials
+*.pem
+*.key
+*.p8
+*.p12
+*.mobileprovision
+*.jks
+*.keystore
+!mobile/android/app/debug.keystore
+
+# ------------------------------------------------------------------------------
+# 2. Python & FastAPI Backend
+# ------------------------------------------------------------------------------
+# Bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+env.bak/
+venv.bak/
+backend/.venv/
+
+# Build and distribution
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Testing and coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.hypothesis/
+.mypy_cache/
+.ruff_cache/
+
+# ------------------------------------------------------------------------------
+# 3. Node.js, React Native, and Expo (Mobile)
+# ------------------------------------------------------------------------------
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.metro-health-check*
+
+# Expo artifacts
+.expo/
+web-build/
+expo-env.d.ts
+
+# TypeScript build outputs
+*.tsbuildinfo
+
+# ------------------------------------------------------------------------------
+# 4. Android Build Artifacts & Native Tooling
+# ------------------------------------------------------------------------------
+**/.gradle/
+**/build/
+**/.cxx/
+**/*.apk
+**/*.aab
+**/*.dex
+**/*.class
+**/local.properties
+**/.kotlin/
+*.orig.*
+
+# ------------------------------------------------------------------------------
+# 5. Operating System & Editor Files
+# ------------------------------------------------------------------------------
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+[Dd]esktop.ini
+
+# IDEs & Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ------------------------------------------------------------------------------
+# 6. Logs, Databases & Temporary Files
+# ------------------------------------------------------------------------------
+*.log
+*.tmp
+*.bak
+*.sqlite
+*.sqlite3
