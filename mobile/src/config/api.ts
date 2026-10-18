@@ -18,11 +18,13 @@ export const API_CONFIG = {
   // Configurable base URL with Android emulator compatibility
   BASE_URL: DEV_API_HOST,
   TIMEOUT_MS: 10000,
+  RECIPE_TIMEOUT_MS: 25000,
   ENDPOINTS: {
     REGISTER: '/api/v1/auth/register',
     LOGIN: '/api/v1/auth/login',
     ME: '/api/v1/auth/me',
     PROFILE_ME: '/api/v1/profile/me',
+    RECIPES_GENERATE: '/api/v1/recipes/generate',
     HEALTH: '/health',
   },
 };

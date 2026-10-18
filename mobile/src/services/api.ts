@@ -17,6 +17,10 @@ import {
   ProfileUpdatePayload,
   UserProfile,
 } from '../types/profile';
+import {
+  RecipeGenerationRequest,
+  RecipeGenerationResponse,
+} from '../types/recipe';
 
 /**
  * Standardized API error parser
@@ -36,10 +40,11 @@ export class ApiError extends Error {
  */
 async function fetchWithTimeout(
   url: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  timeoutMs: number = API_CONFIG.TIMEOUT_MS
 ): Promise<Response> {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), API_CONFIG.TIMEOUT_MS);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
     const response = await fetch(url, {
@@ -103,6 +108,7 @@ async function extractErrorMessage(response: Response): Promise<string> {
     case 500:
     case 502:
     case 503:
+    case 504:
       return 'Server error occurred. Please try again later.';
     default:
       return `Unexpected error occurred (${response.status}).`;
@@ -249,3 +255,36 @@ export const profileApi = {
     return response.json();
   },
 };
+
+export const recipeApi = {
+  /**
+   * Dynamically generate a recipe using AI tailored to user's available ingredients & profile.
+   * Uses a longer timeout (default 25s) to allow Gemini AI generation and deterministic validation.
+   */
+  async generateRecipe(
+    token: string,
+    payload: RecipeGenerationRequest,
+    timeoutMs: number = API_CONFIG.RECIPE_TIMEOUT_MS
+  ): Promise<RecipeGenerationResponse> {
+    const url = `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.RECIPES_GENERATE}`;
+    const response = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(payload),
+      },
+      timeoutMs
+    );
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+};
+
