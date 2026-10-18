@@ -355,15 +355,42 @@ def validate_and_enrich_recipe(
                     unit=raw_ing.unit,
                     preparation_state=raw_ing.preparation_state,
                 )
-            except ValueError:
-                # If portion conversion failed for a specific unit (e.g. unit was 'pinch'),
-                # fall back to standard 10g estimate and preserve unverified flag
-                gram_weight = 10.0
-                bd = calculate_ingredient_nutrition(
-                    food=food,
-                    quantity=gram_weight,
-                    unit="g",
-                    preparation_state="raw",
+                confidence = DataConfidence.VERIFIED.value
+            except ValueError as portion_exc:
+                # Portion conversion could not be safely resolved!
+                # Do NOT silently assume 10g and claim verified!
+                # Explicitly record in unresolved_ingredients and flag data_confidence as ESTIMATED.
+                unresolved_ingredients.append(
+                    f"Portion unit '{raw_ing.unit}' for catalog ingredient '{food.name}' could not be calibrated to gram weight: {portion_exc}"
+                )
+                confidence = DataConfidence.ESTIMATED.value
+
+                norm_unit = raw_ing.unit.lower().strip()
+                if norm_unit in {"g", "gram", "grams"}:
+                    est_weight = raw_ing.quantity
+                elif norm_unit in {"ml", "millilitres", "milliliters"}:
+                    density = lookup_density(food.name) or 1.0
+                    est_weight = round(raw_ing.quantity * density, 2)
+                else:
+                    est_weight = 30.0  # Conservative estimated portion
+
+                gram_weight = est_weight
+                factor = est_weight / 100.0
+                bd = IngredientNutrientBreakdown(
+                    food_id=food.id,
+                    name=food.name,
+                    quantity=raw_ing.quantity,
+                    unit=raw_ing.unit,
+                    gram_weight=est_weight,
+                    preparation_state=raw_ing.preparation_state,
+                    data_confidence=DataConfidence.ESTIMATED.value,
+                    calories=round(food.calories_per_100g * factor, 2),
+                    protein=round(food.protein_per_100g * factor, 2),
+                    carbs=round(food.carbs_per_100g * factor, 2),
+                    fat=round(food.fat_per_100g * factor, 2),
+                    fiber=round(food.fiber_per_100g * factor, 2) if food.fiber_per_100g is not None else None,
+                    sugar=round(food.sugar_per_100g * factor, 2) if food.sugar_per_100g is not None else None,
+                    sodium_mg=round(food.sodium_mg_per_100g * factor, 2) if food.sodium_mg_per_100g is not None else None,
                 )
 
             enriched_ingredients.append(
@@ -378,7 +405,7 @@ def validate_and_enrich_recipe(
                     is_missing=raw_ing.is_missing,
                     in_catalog=True,
                     food_id=food.id,
-                    data_confidence=DataConfidence.VERIFIED.value,
+                    data_confidence=confidence,
                 )
             )
             nutrient_breakdowns.append(bd)

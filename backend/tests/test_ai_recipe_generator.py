@@ -77,6 +77,25 @@ class TestAIRecipeGenerator(unittest.TestCase):
             portions=[],
         )
 
+        self.portion_tomato = FoodPortion(id=3, food_id=3, unit_name="medium tomato", gram_weight=123.0, is_default=True)
+        self.food_tomato = Food(
+            id=3,
+            name="Tomato",
+            category="Vegetables & Produce",
+            dietary_type="vegan",
+            data_source="USDA_FDC",
+            preparation_type="raw",
+            data_confidence="verified",
+            calories_per_100g=18.0,
+            protein_per_100g=0.88,
+            carbs_per_100g=3.89,
+            fat_per_100g=0.2,
+            fiber_per_100g=1.2,
+            sugar_per_100g=2.63,
+            sodium_mg_per_100g=5.0,
+            portions=[self.portion_tomato],
+        )
+
     # 1. Privacy & Anonymization Tests
     def test_build_anonymized_prompt_data_minimization(self):
         req = RecipeGenerationRequest(
@@ -317,6 +336,83 @@ class TestAIRecipeGenerator(unittest.TestCase):
         # Fails closed on unresolved safety data!
         self.assertEqual(resp.safety.safety_status, SafetyStatus.UNRESOLVED)
         self.assertFalse(resp.safety.is_safe)
+
+    def test_validate_and_enrich_recipe_tomato_piece_normalization(self):
+        """Verify that a whole tomato with unit 'pieces' normalizes to 246g (2x123g) as verified."""
+        mock_db = MagicMock()
+        mock_db.scalar.return_value = self.food_tomato
+
+        raw_recipe = GeneratedRecipeRaw(
+            title="Fresh Tomato Salad",
+            description="Simple salad",
+            servings=2,
+            prep_time_minutes=5,
+            cook_time_minutes=0,
+            ingredients=[
+                GeneratedIngredientRaw(
+                    name="Tomato",
+                    quantity=2.0,
+                    unit="pieces",
+                    preparation_state="raw",
+                )
+            ],
+            instructions=["Slice and serve"],
+        )
+
+        resp = validate_and_enrich_recipe(
+            raw_recipe=raw_recipe,
+            user_profile=self.profile,
+            db=mock_db,
+            ai_metadata={"model": "gemini-flash-lite-latest"},
+        )
+
+        self.assertEqual(len(resp.ingredients), 1)
+        ing = resp.ingredients[0]
+        self.assertEqual(ing.name, "Tomato")
+        self.assertEqual(ing.gram_weight, 246.0, "2 pieces of medium tomato must equal 246g (not 10g!)")
+        self.assertEqual(ing.data_confidence, "verified")
+        self.assertTrue(ing.in_catalog)
+        self.assertEqual(len(resp.unresolved_ingredients), 0)
+        self.assertEqual(resp.safety.safety_status, SafetyStatus.SAFE)
+        self.assertTrue(resp.safety.is_safe)
+
+    def test_validate_and_enrich_recipe_uncalibrated_portion_unit_fails_closed(self):
+        """When an ingredient has an uncalibrated unit (e.g. 'bucket'), it must be marked unresolved, estimated, and fail closed."""
+        mock_db = MagicMock()
+        mock_db.scalar.return_value = self.food_tomato
+
+        raw_recipe = GeneratedRecipeRaw(
+            title="Bucket of Tomatoes",
+            description="Bulk tomato dish",
+            servings=4,
+            prep_time_minutes=5,
+            cook_time_minutes=10,
+            ingredients=[
+                GeneratedIngredientRaw(
+                    name="Tomato",
+                    quantity=1.0,
+                    unit="bucket",
+                    preparation_state="raw",
+                )
+            ],
+            instructions=["Cook tomatoes"],
+        )
+
+        resp = validate_and_enrich_recipe(
+            raw_recipe=raw_recipe,
+            user_profile=self.profile,
+            db=mock_db,
+            ai_metadata={"model": "gemini-flash-lite-latest"},
+        )
+
+        self.assertEqual(len(resp.ingredients), 1)
+        ing = resp.ingredients[0]
+        self.assertEqual(ing.data_confidence, "estimated", "Uncalibrated portion unit must be estimated, never verified")
+        self.assertTrue(len(resp.unresolved_ingredients) > 0, "Must record uncalibrated portion in unresolved_ingredients")
+        self.assertIn("could not be calibrated", resp.unresolved_ingredients[0])
+        # Safety must fail closed!
+        self.assertEqual(resp.safety.safety_status, SafetyStatus.UNRESOLVED)
+        self.assertFalse(resp.safety.is_safe, "Recipe with unresolved portion unit must fail closed")
 
 
 if __name__ == "__main__":

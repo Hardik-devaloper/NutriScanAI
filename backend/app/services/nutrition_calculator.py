@@ -51,6 +51,133 @@ def lookup_density(ingredient_name: str) -> Optional[float]:
     return None
 
 
+# Generic piece/whole synonyms produced by AI or user input
+GENERIC_PIECE_UNITS = {
+    "piece",
+    "pieces",
+    "pc",
+    "pcs",
+    "whole",
+    "count",
+    "item",
+    "items",
+}
+
+# Non-whole or divided kitchen portion keywords that must NEVER be matched to a generic 'piece' or 'whole'
+NON_WHOLE_UNIT_KEYWORDS = {
+    "cup",
+    "cups",
+    "katori",
+    "katoris",
+    "glass",
+    "glasses",
+    "tablespoon",
+    "tablespoons",
+    "tbsp",
+    "teaspoon",
+    "teaspoons",
+    "tsp",
+    "handful",
+    "handfuls",
+    "bunch",
+    "bunches",
+    "slice",
+    "slices",
+    "chopped",
+    "grated",
+    "minced",
+    "shredded",
+    "diced",
+    "mashed",
+    "juice",
+    "white",
+    "powder",
+    "flake",
+    "flakes",
+    "flour",
+    "g",
+    "gram",
+    "grams",
+    "ml",
+    "millilitre",
+    "millilitres",
+    "milliliter",
+    "milliliters",
+}
+
+
+def resolve_whole_piece_portion(
+    ingredient_name: str,
+    portions: Optional[List[FoodPortion]],
+) -> Optional[FoodPortion]:
+    """
+    Safely resolve a generic whole/piece unit ('piece', 'pieces', 'whole')
+    to an unambiguous catalog FoodPortion.
+
+    Validation & Safety Invariants:
+    1. If portions is empty or None, returns None.
+    2. Direct match: If any portion explicitly has a piece/whole unit_name, return it.
+    3. Exclude non-whole portion units (cups, tablespoons, grams, slices, chopped, etc.).
+    4. Candidate selection:
+       - If exactly 1 candidate remains, it is unambiguous.
+       - If multiple candidates remain, check for is_default=True. If exactly one default exists, return it.
+       - Next, check if exactly one candidate has 'medium' in its unit_name.
+       - If all candidates share identical gram_weight, return the first.
+       - Otherwise, conflicting/ambiguous portion weights with no default -> return None.
+    5. Returns None for ingredients lacking whole-item portions (e.g. flour, oil, milk, lentils).
+       Never blindly applies a fruit/vegetable piece portion to unrelated foods.
+    """
+    if not portions:
+        return None
+
+    # 1. Direct match: Check if any portion explicitly has a piece/whole unit_name
+    for p in portions:
+        p_name = p.unit_name.lower().strip()
+        if p_name in GENERIC_PIECE_UNITS:
+            return p
+
+    # 2. Filter out non-whole portions (cups, tablespoons, grams, slices, chopped, etc.)
+    candidates: List[FoodPortion] = []
+    for p in portions:
+        p_name = p.unit_name.lower().strip()
+        tokens = set(
+            p_name.replace("(", " ")
+            .replace(")", " ")
+            .replace("/", " ")
+            .replace("-", " ")
+            .replace(",", " ")
+            .split()
+        )
+        if tokens & NON_WHOLE_UNIT_KEYWORDS:
+            continue
+        candidates.append(p)
+
+    if not candidates:
+        return None
+
+    # 3. If exactly one whole candidate exists, it is unambiguous
+    if len(candidates) == 1:
+        return candidates[0]
+
+    # 4. If multiple candidates exist, check for is_default=True
+    default_candidates = [p for p in candidates if getattr(p, "is_default", False)]
+    if len(default_candidates) == 1:
+        return default_candidates[0]
+
+    # 5. Check if exactly one candidate has 'medium' qualifier
+    medium_candidates = [p for p in candidates if "medium" in p.unit_name.lower()]
+    if len(medium_candidates) == 1:
+        return medium_candidates[0]
+
+    # 6. If all candidates share identical gram_weight, it is non-conflicting
+    first_weight = candidates[0].gram_weight
+    if all(p.gram_weight == first_weight for p in candidates):
+        return candidates[0]
+
+    # Ambiguous portions with conflicting weights and no clear default/medium -> fail safe
+    return None
+
+
 def convert_portion_to_grams(
     ingredient_name: str,
     quantity: float,
@@ -67,7 +194,7 @@ def convert_portion_to_grams(
     2. Grams ('g', 'gram', 'grams') convert directly: quantity * 1.0.
     3. Millilitres ('ml', 'millilitre', 'millilitres', 'milliliter', 'milliliters')
        convert to grams ONLY when a documented density is available. Never assumes 1 ml = 1 g.
-    4. Catalog portions are matched against unit_name.
+    4. Catalog portions are matched against unit_name with safe piece/whole normalization.
     5. Dry/raw weights are strictly distinguished from cooked weights.
     """
     if quantity <= 0:
@@ -100,10 +227,21 @@ def convert_portion_to_grams(
 
     # 3. Catalog portion matching
     if portions:
+        # 3a. Direct exact unit name match
+        for p in portions:
+            if norm_unit == p.unit_name.lower().strip():
+                return round(quantity * p.gram_weight, 3)
+
+        # 3b. Generic whole/piece unit normalization
+        if norm_unit in GENERIC_PIECE_UNITS:
+            whole_portion = resolve_whole_piece_portion(ingredient_name, portions)
+            if whole_portion is not None:
+                return round(quantity * whole_portion.gram_weight, 3)
+
+        # 3c. Substring or token matching for qualified units (e.g. 'cup' matching 'cup fresh')
         for p in portions:
             p_unit = p.unit_name.lower().strip()
-            # Exact match or normalized token match
-            if norm_unit == p_unit or norm_unit in p_unit or p_unit in norm_unit:
+            if norm_unit not in GENERIC_PIECE_UNITS and (norm_unit in p_unit or p_unit in norm_unit):
                 return round(quantity * p.gram_weight, 3)
 
     # If portion matching failed

@@ -60,6 +60,83 @@ class TestNutritionCalculator(unittest.TestCase):
             portions=[],
         )
 
+        # Tomato portions with default medium portion
+        self.portions_tomato = [
+            FoodPortion(id=3, food_id=3, unit_name="medium tomato", gram_weight=123.0, is_default=True),
+            FoodPortion(id=4, food_id=3, unit_name="small tomato", gram_weight=91.0, is_default=False),
+            FoodPortion(id=5, food_id=3, unit_name="slice", gram_weight=20.0, is_default=False),
+            FoodPortion(id=6, food_id=3, unit_name="g", gram_weight=1.0, is_default=False),
+        ]
+        self.food_tomato = Food(
+            id=3,
+            name="Tomato",
+            category="Vegetables & Produce",
+            dietary_type="vegan",
+            data_source="USDA_FDC",
+            preparation_type="raw",
+            data_confidence="verified",
+            calories_per_100g=18.0,
+            protein_per_100g=0.88,
+            carbs_per_100g=3.89,
+            fat_per_100g=0.2,
+            fiber_per_100g=1.2,
+            sugar_per_100g=2.63,
+            sodium_mg_per_100g=5.0,
+            portions=self.portions_tomato,
+        )
+
+        # Onion portions with default medium portion
+        self.portions_onion = [
+            FoodPortion(id=7, food_id=4, unit_name="medium onion", gram_weight=110.0, is_default=True),
+            FoodPortion(id=8, food_id=4, unit_name="small onion", gram_weight=70.0, is_default=False),
+            FoodPortion(id=9, food_id=4, unit_name="tablespoon chopped", gram_weight=10.0, is_default=False),
+            FoodPortion(id=10, food_id=4, unit_name="g", gram_weight=1.0, is_default=False),
+        ]
+        self.food_onion = Food(
+            id=4,
+            name="Onion",
+            category="Vegetables & Produce",
+            dietary_type="vegan",
+            data_source="USDA_FDC",
+            preparation_type="raw",
+            data_confidence="verified",
+            calories_per_100g=40.0,
+            protein_per_100g=1.1,
+            carbs_per_100g=9.34,
+            fat_per_100g=0.1,
+            fiber_per_100g=1.7,
+            sugar_per_100g=4.24,
+            sodium_mg_per_100g=4.0,
+            portions=self.portions_onion,
+        )
+
+        # Non-produce food (Whole wheat flour) lacking whole-item portions
+        self.portions_flour = [
+            FoodPortion(id=11, food_id=5, unit_name="katori", gram_weight=100.0, is_default=True),
+            FoodPortion(id=12, food_id=5, unit_name="cup", gram_weight=120.0, is_default=False),
+            FoodPortion(id=13, food_id=5, unit_name="g", gram_weight=1.0, is_default=False),
+        ]
+        self.food_flour = Food(
+            id=5,
+            name="Whole Wheat Flour",
+            category="Grains & Flours",
+            dietary_type="vegan",
+            data_source="USDA_FDC",
+            preparation_type="raw",
+            data_confidence="verified",
+            calories_per_100g=340.0,
+            protein_per_100g=13.21,
+            carbs_per_100g=71.97,
+            fat_per_100g=2.5,
+            portions=self.portions_flour,
+        )
+
+        # Food with ambiguous whole portions (different weights, no default, no medium)
+        self.portions_ambiguous = [
+            FoodPortion(id=14, food_id=6, unit_name="small loaf", gram_weight=150.0, is_default=False),
+            FoodPortion(id=15, food_id=6, unit_name="large loaf", gram_weight=450.0, is_default=False),
+        ]
+
     # 1. Portions and conversions tests
     def test_convert_portion_grams_direct(self):
         w1 = convert_portion_to_grams("Any Food", 150.0, "g")
@@ -106,6 +183,58 @@ class TestNutritionCalculator(unittest.TestCase):
             convert_portion_to_grams(
                 "Rolled oats", 1.0, "handful", portions=self.food_oats.portions
             )
+        self.assertIn("Unknown or uncalibrated portion unit", str(ctx.exception))
+
+    def test_convert_portion_tomato_piece_normalization(self):
+        """Verify tomato 'piece', 'pieces', and 'whole' map to 123g medium tomato."""
+        w1 = convert_portion_to_grams("Tomato", 1.0, "piece", portions=self.portions_tomato)
+        self.assertEqual(w1, 123.0)
+
+        w2 = convert_portion_to_grams("Tomato", 2.0, "pieces", portions=self.portions_tomato)
+        self.assertEqual(w2, 246.0)
+
+        w_whole = convert_portion_to_grams("Tomato", 1.0, "whole", portions=self.portions_tomato)
+        self.assertEqual(w_whole, 123.0)
+
+    def test_convert_portion_onion_piece_normalization(self):
+        """Verify onion 'piece', 'pieces', and 'whole' map to 110g medium onion."""
+        w1 = convert_portion_to_grams("Onion", 1.0, "piece", portions=self.portions_onion)
+        self.assertEqual(w1, 110.0)
+
+        w3 = convert_portion_to_grams("Onion", 3.0, "pieces", portions=self.portions_onion)
+        self.assertEqual(w3, 330.0)
+
+        w_whole = convert_portion_to_grams("Onion", 1.0, "whole", portions=self.portions_onion)
+        self.assertEqual(w_whole, 110.0)
+
+    def test_convert_portion_non_produce_rejects_piece(self):
+        """Non-produce foods lacking whole-item portions must never accept 'piece' or 'pieces'."""
+        with self.assertRaises(ValueError) as ctx:
+            convert_portion_to_grams("Whole Wheat Flour", 1.0, "piece", portions=self.portions_flour)
+        self.assertIn("Unknown or uncalibrated portion unit", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            convert_portion_to_grams("Whole Wheat Flour", 2.0, "pieces", portions=self.portions_flour)
+        self.assertIn("Unknown or uncalibrated portion unit", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            convert_portion_to_grams("Olive oil", 1.0, "piece", portions=[])
+        self.assertIn("Unknown or uncalibrated portion unit", str(ctx.exception))
+
+    def test_convert_portion_unknown_unit_on_produce_raises(self):
+        """Produce with unknown/uncalibrated kitchen units (e.g. 'bucket', 'handful') must fail closed."""
+        with self.assertRaises(ValueError) as ctx:
+            convert_portion_to_grams("Tomato", 1.0, "bucket", portions=self.portions_tomato)
+        self.assertIn("Unknown or uncalibrated portion unit", str(ctx.exception))
+
+        with self.assertRaises(ValueError) as ctx:
+            convert_portion_to_grams("Tomato", 1.0, "handful", portions=self.portions_tomato)
+        self.assertIn("Unknown or uncalibrated portion unit", str(ctx.exception))
+
+    def test_convert_portion_ambiguous_portions_raises(self):
+        """When multiple whole candidates exist with conflicting weights and no clear default, fail closed."""
+        with self.assertRaises(ValueError) as ctx:
+            convert_portion_to_grams("Mystery Bread", 1.0, "piece", portions=self.portions_ambiguous)
         self.assertIn("Unknown or uncalibrated portion unit", str(ctx.exception))
 
     def test_raw_vs_cooked_weight_distinction(self):
