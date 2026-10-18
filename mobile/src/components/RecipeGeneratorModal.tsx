@@ -329,7 +329,11 @@ export const RecipeGeneratorModal: React.FC<RecipeGeneratorModalProps> = ({
                   </View>
                   <View style={styles.metaBadge}>
                     <Text style={styles.metaBadgeText}>
-                      🔥 {Math.round(recipe.nutrition.per_serving_calories)} kcal/serv
+                      🔥 {recipe.nutrition.per_serving_calories !== null && recipe.nutrition.per_serving_calories !== undefined
+                        ? `${Math.round(recipe.nutrition.per_serving_calories)} kcal/serv`
+                        : recipe.nutrition.calories_completeness && recipe.nutrition.calories_completeness.known_subtotal > 0
+                          ? `~${Math.round(recipe.nutrition.calories_completeness.known_subtotal / recipe.servings)} kcal/serv*`
+                          : 'Calories Unknown'}
                     </Text>
                   </View>
                 </View>
@@ -457,7 +461,9 @@ export const RecipeGeneratorModal: React.FC<RecipeGeneratorModalProps> = ({
                     <Text style={styles.confidenceText}>
                       {recipe.nutrition.data_confidence === 'verified'
                         ? '✓ Catalog Verified'
-                        : '~ Calculated / Estimated'}
+                        : recipe.nutrition.calories_completeness && !recipe.nutrition.calories_completeness.is_complete
+                          ? '⚠ Incomplete Estimate'
+                          : '~ Calculated / Estimated'}
                     </Text>
                   </View>
                 </View>
@@ -466,28 +472,44 @@ export const RecipeGeneratorModal: React.FC<RecipeGeneratorModalProps> = ({
                 <View style={styles.macroGrid}>
                   <View style={[styles.macroItem, { borderLeftColor: colors.macros.calories.main }]}>
                     <Text style={styles.macroValue}>
-                      {Math.round(recipe.nutrition.per_serving_calories)}
+                      {recipe.nutrition.per_serving_calories !== null && recipe.nutrition.per_serving_calories !== undefined
+                        ? Math.round(recipe.nutrition.per_serving_calories)
+                        : recipe.nutrition.calories_completeness && recipe.nutrition.calories_completeness.known_subtotal > 0
+                          ? `~${Math.round(recipe.nutrition.calories_completeness.known_subtotal / recipe.servings)}*`
+                          : 'Unknown'}
                     </Text>
                     <Text style={styles.macroLabel}>Calories (kcal)</Text>
                   </View>
 
                   <View style={[styles.macroItem, { borderLeftColor: colors.macros.protein.main }]}>
                     <Text style={styles.macroValue}>
-                      {recipe.nutrition.per_serving_protein.toFixed(1)}g
+                      {recipe.nutrition.per_serving_protein !== null && recipe.nutrition.per_serving_protein !== undefined
+                        ? `${recipe.nutrition.per_serving_protein.toFixed(1)}g`
+                        : recipe.nutrition.protein_completeness && recipe.nutrition.protein_completeness.known_subtotal > 0
+                          ? `~${(recipe.nutrition.protein_completeness.known_subtotal / recipe.servings).toFixed(1)}g*`
+                          : 'Unknown'}
                     </Text>
                     <Text style={styles.macroLabel}>Protein</Text>
                   </View>
 
                   <View style={[styles.macroItem, { borderLeftColor: colors.macros.carbs.main }]}>
                     <Text style={styles.macroValue}>
-                      {recipe.nutrition.per_serving_carbs.toFixed(1)}g
+                      {recipe.nutrition.per_serving_carbs !== null && recipe.nutrition.per_serving_carbs !== undefined
+                        ? `${recipe.nutrition.per_serving_carbs.toFixed(1)}g`
+                        : recipe.nutrition.carbs_completeness && recipe.nutrition.carbs_completeness.known_subtotal > 0
+                          ? `~${(recipe.nutrition.carbs_completeness.known_subtotal / recipe.servings).toFixed(1)}g*`
+                          : 'Unknown'}
                     </Text>
                     <Text style={styles.macroLabel}>Carbs</Text>
                   </View>
 
                   <View style={[styles.macroItem, { borderLeftColor: colors.macros.fats.main }]}>
                     <Text style={styles.macroValue}>
-                      {recipe.nutrition.per_serving_fat.toFixed(1)}g
+                      {recipe.nutrition.per_serving_fat !== null && recipe.nutrition.per_serving_fat !== undefined
+                        ? `${recipe.nutrition.per_serving_fat.toFixed(1)}g`
+                        : recipe.nutrition.fat_completeness && recipe.nutrition.fat_completeness.known_subtotal > 0
+                          ? `~${(recipe.nutrition.fat_completeness.known_subtotal / recipe.servings).toFixed(1)}g*`
+                          : 'Unknown'}
                     </Text>
                     <Text style={styles.macroLabel}>Fats</Text>
                   </View>
@@ -525,7 +547,7 @@ export const RecipeGeneratorModal: React.FC<RecipeGeneratorModalProps> = ({
                 </View>
 
                 <Text style={styles.nutritionCompletenessNote}>
-                  * Micronutrients marked as 'Unknown' indicate missing catalog data from specific ingredients and are never zeroed out. Total recipe weight: {Math.round(recipe.nutrition.total_weight_g)}g.
+                  * Values marked with '~' or 'Unknown' indicate incomplete nutrition data from uncalibrated/uncataloged ingredients and are strictly never zeroed out. Total recipe weight: {Math.round(recipe.nutrition.total_weight_g)}g.
                 </Text>
               </View>
 
@@ -542,7 +564,11 @@ export const RecipeGeneratorModal: React.FC<RecipeGeneratorModalProps> = ({
                         {ing.name.charAt(0).toUpperCase() + ing.name.slice(1)}
                       </Text>
                       <Text style={styles.ingredientPortion}>
-                        {ing.quantity} {ing.unit} ({Math.round(ing.gram_weight)}g) • {ing.preparation_state}
+                        {ing.quantity} {ing.unit}
+                        {ing.gram_weight !== null && ing.gram_weight !== undefined
+                          ? ` (${Math.round(ing.gram_weight)}g)`
+                          : ''}{' '}
+                        • {ing.preparation_state}
                       </Text>
                     </View>
 

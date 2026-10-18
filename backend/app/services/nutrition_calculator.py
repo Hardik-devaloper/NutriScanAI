@@ -341,6 +341,10 @@ def calculate_recipe_nutrition(
             fiber=0.0,
             sugar=0.0,
             sodium_mg=0.0,
+            calories_completeness=empty_completeness,
+            protein_completeness=empty_completeness,
+            carbs_completeness=empty_completeness,
+            fat_completeness=empty_completeness,
             fiber_completeness=empty_completeness,
             sugar_completeness=empty_completeness,
             sodium_completeness=empty_completeness,
@@ -355,11 +359,56 @@ def calculate_recipe_nutrition(
             notes=["No ingredients provided."],
         )
 
-    total_weight_g = round(sum(ing.gram_weight for ing in ingredients), 2)
-    calories = round(sum(ing.calories for ing in ingredients), 2)
-    protein = round(sum(ing.protein for ing in ingredients), 2)
-    carbs = round(sum(ing.carbs for ing in ingredients), 2)
-    fat = round(sum(ing.fat for ing in ingredients), 2)
+    total_weight_g = round(sum(ing.gram_weight for ing in ingredients if ing.gram_weight is not None), 2)
+
+    # Macro aggregation with strict completeness tracking and NULL preservation
+    # Calories
+    known_calories = [ing.calories for ing in ingredients if ing.calories is not None]
+    missing_calories = [ing.name for ing in ingredients if ing.calories is None]
+    calories_is_complete = (len(missing_calories) == 0)
+    calories_completeness = NutrientCompleteness(
+        known_subtotal=round(sum(known_calories), 2),
+        is_complete=calories_is_complete,
+        missing_count=len(missing_calories),
+        missing_ingredient_names=missing_calories,
+    )
+    total_calories = calories_completeness.known_subtotal if calories_is_complete else None
+
+    # Protein
+    known_protein = [ing.protein for ing in ingredients if ing.protein is not None]
+    missing_protein = [ing.name for ing in ingredients if ing.protein is None]
+    protein_is_complete = (len(missing_protein) == 0)
+    protein_completeness = NutrientCompleteness(
+        known_subtotal=round(sum(known_protein), 2),
+        is_complete=protein_is_complete,
+        missing_count=len(missing_protein),
+        missing_ingredient_names=missing_protein,
+    )
+    total_protein = protein_completeness.known_subtotal if protein_is_complete else None
+
+    # Carbs
+    known_carbs = [ing.carbs for ing in ingredients if ing.carbs is not None]
+    missing_carbs = [ing.name for ing in ingredients if ing.carbs is None]
+    carbs_is_complete = (len(missing_carbs) == 0)
+    carbs_completeness = NutrientCompleteness(
+        known_subtotal=round(sum(known_carbs), 2),
+        is_complete=carbs_is_complete,
+        missing_count=len(missing_carbs),
+        missing_ingredient_names=missing_carbs,
+    )
+    total_carbs = carbs_completeness.known_subtotal if carbs_is_complete else None
+
+    # Fat
+    known_fat = [ing.fat for ing in ingredients if ing.fat is not None]
+    missing_fat = [ing.name for ing in ingredients if ing.fat is None]
+    fat_is_complete = (len(missing_fat) == 0)
+    fat_completeness = NutrientCompleteness(
+        known_subtotal=round(sum(known_fat), 2),
+        is_complete=fat_is_complete,
+        missing_count=len(missing_fat),
+        missing_ingredient_names=missing_fat,
+    )
+    total_fat = fat_completeness.known_subtotal if fat_is_complete else None
 
     # Optional micronutrients aggregation with strict NULL preservation
     # Fiber
@@ -398,24 +447,42 @@ def calculate_recipe_nutrition(
     )
     total_sodium_mg = sodium_completeness.known_subtotal if sodium_is_complete else None
 
-    # Data confidence classification
-    is_all_verified = all(
-        ing.data_confidence == DataConfidence.VERIFIED.value for ing in ingredients
+    # Data confidence classification: strictly requires all ingredients to have verified data, calibrated gram weight, and complete macros
+    is_all_verified = (
+        all(
+            ing.data_confidence == DataConfidence.VERIFIED.value and ing.gram_weight is not None
+            for ing in ingredients
+        )
+        and calories_is_complete
+        and protein_is_complete
+        and carbs_is_complete
+        and fat_is_complete
     )
     recipe_confidence = (
         DataConfidence.CALCULATED.value if is_all_verified else DataConfidence.ESTIMATED.value
     )
 
-    # Per serving division
-    per_serving_calories = round(calories / servings, 2)
-    per_serving_protein = round(protein / servings, 2)
-    per_serving_carbs = round(carbs / servings, 2)
-    per_serving_fat = round(fat / servings, 2)
+    # Per serving division (None if total is None)
+    per_serving_calories = round(total_calories / servings, 2) if total_calories is not None else None
+    per_serving_protein = round(total_protein / servings, 2) if total_protein is not None else None
+    per_serving_carbs = round(total_carbs / servings, 2) if total_carbs is not None else None
+    per_serving_fat = round(total_fat / servings, 2) if total_fat is not None else None
     per_serving_fiber = round(total_fiber / servings, 2) if total_fiber is not None else None
     per_serving_sugar = round(total_sugar / servings, 2) if total_sugar is not None else None
     per_serving_sodium_mg = round(total_sodium_mg / servings, 2) if total_sodium_mg is not None else None
 
     notes: List[str] = []
+    uncalibrated = [ing.name for ing in ingredients if ing.gram_weight is None]
+    if uncalibrated:
+        notes.append(f"Total recipe weight excludes uncalibrated ingredients: {', '.join(uncalibrated)}.")
+    if not calories_is_complete:
+        notes.append(f"Calories are incomplete: missing values for {', '.join(missing_calories)}.")
+    if not protein_is_complete:
+        notes.append(f"Protein is incomplete: missing values for {', '.join(missing_protein)}.")
+    if not carbs_is_complete:
+        notes.append(f"Carbs are incomplete: missing values for {', '.join(missing_carbs)}.")
+    if not fat_is_complete:
+        notes.append(f"Fat is incomplete: missing values for {', '.join(missing_fat)}.")
     if not fiber_is_complete:
         notes.append(f"Fiber is incomplete: missing values for {', '.join(missing_fiber)}.")
     if not sugar_is_complete:
@@ -427,13 +494,17 @@ def calculate_recipe_nutrition(
         servings=servings,
         total_weight_g=total_weight_g,
         data_confidence=recipe_confidence,
-        calories=calories,
-        protein=protein,
-        carbs=carbs,
-        fat=fat,
+        calories=total_calories,
+        protein=total_protein,
+        carbs=total_carbs,
+        fat=total_fat,
         fiber=total_fiber,
         sugar=total_sugar,
         sodium_mg=total_sodium_mg,
+        calories_completeness=calories_completeness,
+        protein_completeness=protein_completeness,
+        carbs_completeness=carbs_completeness,
+        fat_completeness=fat_completeness,
         fiber_completeness=fiber_completeness,
         sugar_completeness=sugar_completeness,
         sodium_completeness=sodium_completeness,

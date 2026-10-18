@@ -340,6 +340,35 @@ class TestNutritionCalculator(unittest.TestCase):
         recipe_est = calculate_recipe_nutrition([bd_verified, bd_estimated], servings=1)
         self.assertEqual(recipe_est.data_confidence, DataConfidence.ESTIMATED.value)
 
+    def test_recipe_uncalibrated_portion_handling(self):
+        """When an ingredient has uncalibrated portion (gram_weight is None),
+        calculate_recipe_nutrition must handle it safely without raising TypeError,
+        exclude it from total_weight_g, tag data_confidence as estimated,
+        and append a note to notes."""
+        bd_verified = calculate_ingredient_nutrition(self.food_oats, 50.0, "g")
+        bd_uncalibrated = IngredientNutrientBreakdown(
+            name="Uncalibrated Spice",
+            quantity=1.0,
+            unit="pinch",
+            gram_weight=None,
+            data_confidence=DataConfidence.ESTIMATED.value,
+            calories=None,
+            protein=None,
+            carbs=None,
+            fat=None,
+        )
+        recipe = calculate_recipe_nutrition([bd_verified, bd_uncalibrated], servings=1)
+
+        # total_weight_g must equal oats weight only (50.0g) without crashing on None
+        self.assertEqual(recipe.total_weight_g, 50.0)
+        self.assertEqual(recipe.data_confidence, DataConfidence.ESTIMATED.value)
+        self.assertTrue(any("excludes uncalibrated ingredients" in note for note in recipe.notes))
+        self.assertTrue(any("Uncalibrated Spice" in note for note in recipe.notes))
+        self.assertIsNone(recipe.calories)
+        self.assertIsNone(recipe.per_serving_calories)
+        self.assertFalse(recipe.calories_completeness.is_complete)
+        self.assertEqual(recipe.calories_completeness.known_subtotal, 189.5)
+
 
 if __name__ == "__main__":
     unittest.main()

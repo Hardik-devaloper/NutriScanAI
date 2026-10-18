@@ -82,6 +82,23 @@ export function runRecipeContractTests(): { passed: number; failed: number } {
     assertEqual(item.in_catalog, true, 'ingredient in catalog');
     assertEqual(item.gram_weight, 123.0, 'ingredient portion weight');
     assertEqual(item.data_confidence, 'verified', 'data confidence verified');
+
+    const uncalibratedItem: RecipeIngredientItem = {
+      name: 'garam masala',
+      quantity: 1,
+      unit: 'teaspoon',
+      gram_weight: null,
+      preparation_state: 'raw',
+      is_available: true,
+      is_pantry_staple: true,
+      is_missing: false,
+      in_catalog: false,
+      food_id: null,
+      data_confidence: 'estimated',
+    };
+    assertEqual(uncalibratedItem.in_catalog, false, 'uncalibrated ingredient not in catalog');
+    assertEqual(uncalibratedItem.gram_weight, null, 'uncalibrated ingredient null gram weight');
+    assertEqual(uncalibratedItem.data_confidence, 'estimated', 'uncalibrated ingredient estimated confidence');
     passed++;
   }
 
@@ -149,6 +166,40 @@ export function runRecipeContractTests(): { passed: number; failed: number } {
     assertEqual(nutrition.per_serving_fiber, null, 'per serving fiber null preservation');
     assertEqual(nutrition.fiber_completeness.is_complete, false, 'fiber completeness false');
     assertEqual(nutrition.per_serving_calories, 75.0, 'per serving calories');
+
+    const incompleteNutrition: RecipeNutritionSummary = {
+      servings: 2,
+      total_weight_g: 0,
+      data_confidence: 'estimated',
+      calories: null,
+      protein: null,
+      carbs: null,
+      fat: null,
+      fiber: null,
+      sugar: null,
+      sodium_mg: null,
+      calories_completeness: {
+        known_subtotal: 0,
+        is_complete: false,
+        missing_count: 1,
+        missing_ingredient_names: ['garam masala'],
+      },
+      fiber_completeness: completenessTemplate,
+      sugar_completeness: completenessTemplate,
+      sodium_completeness: completenessTemplate,
+      per_serving_calories: null,
+      per_serving_protein: null,
+      per_serving_carbs: null,
+      per_serving_fat: null,
+      per_serving_fiber: null,
+      per_serving_sugar: null,
+      per_serving_sodium_mg: null,
+      ingredients: [],
+      notes: ['Calories are incomplete'],
+    };
+    assertEqual(incompleteNutrition.calories, null, 'calories null when incomplete');
+    assertEqual(incompleteNutrition.per_serving_calories, null, 'per serving calories null when incomplete');
+    assertEqual(incompleteNutrition.calories_completeness?.is_complete, false, 'calories completeness false');
     passed++;
   }
 

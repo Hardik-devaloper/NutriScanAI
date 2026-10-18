@@ -321,6 +321,14 @@ def evaluate_keto_suitability(
     fiber = nutrition.per_serving_fiber
     calories = nutrition.per_serving_calories
 
+    if carbs is None or calories is None:
+        return KetoAssessment(
+            is_keto_friendly=False,
+            net_carbs_per_serving=None,
+            carb_calorie_percentage=None,
+            assessment="Ketogenic suitability cannot be evaluated because carbohydrate or calorie content is incomplete or unknown.",
+        )
+
     # Net carbs = total carbs - fiber (if fiber is known)
     if fiber is not None:
         net_carbs = max(0.0, round(carbs - fiber, 2))

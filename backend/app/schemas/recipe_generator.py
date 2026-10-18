@@ -89,7 +89,11 @@ class RecipeIngredientItem(BaseModel):
     name: str
     quantity: float
     unit: str
-    gram_weight: float = Field(..., ge=0)
+    gram_weight: Optional[float] = Field(
+        default=None,
+        ge=0,
+        description="Gram weight if calibrated or reliably converted; None if uncalibrated/unresolved."
+    )
     preparation_state: str
     is_available: bool
     is_pantry_staple: bool

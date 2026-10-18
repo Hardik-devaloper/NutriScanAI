@@ -307,6 +307,35 @@ def resolve_ingredient_in_catalog(
     return None
 
 
+def is_pure_water(name: str) -> bool:
+    """
+    Confidently determine if an ingredient is pure water.
+    Pure water has verified zero nutrients (0 kcal, 0 protein, 0 carbs, 0 fat, 0 fiber, 0 sugar, 0 sodium).
+    Excludes non-pure water foods like watermelon, watercress, chestnut, water spinach, rose water, coconut water, etc.
+    """
+    norm = name.lower().strip()
+    direct_matches = {
+        "water",
+        "pure water",
+        "tap water",
+        "drinking water",
+        "boiling water",
+        "warm water",
+        "cold water",
+        "ice water",
+        "hot water",
+        "filtered water",
+        "potable water",
+    }
+    if norm in direct_matches:
+        return True
+    tokens = norm.replace("-", " ").split()
+    if "water" in tokens:
+        excluded = {"melon", "cress", "chestnut", "spinach", "rose", "coconut", "tonic", "soda", "flavored", "fruit"}
+        return not any(ex in tokens for ex in excluded)
+    return False
+
+
 def validate_and_enrich_recipe(
     raw_recipe: GeneratedRecipeRaw,
     user_profile: Optional[UserProfile],
@@ -358,39 +387,31 @@ def validate_and_enrich_recipe(
                 confidence = DataConfidence.VERIFIED.value
             except ValueError as portion_exc:
                 # Portion conversion could not be safely resolved!
-                # Do NOT silently assume 10g and claim verified!
+                # Do NOT silently assume 10g or 30g and claim verified!
                 # Explicitly record in unresolved_ingredients and flag data_confidence as ESTIMATED.
                 unresolved_ingredients.append(
                     f"Portion unit '{raw_ing.unit}' for catalog ingredient '{food.name}' could not be calibrated to gram weight: {portion_exc}"
                 )
                 confidence = DataConfidence.ESTIMATED.value
+                gram_weight = None
 
-                norm_unit = raw_ing.unit.lower().strip()
-                if norm_unit in {"g", "gram", "grams"}:
-                    est_weight = raw_ing.quantity
-                elif norm_unit in {"ml", "millilitres", "milliliters"}:
-                    density = lookup_density(food.name) or 1.0
-                    est_weight = round(raw_ing.quantity * density, 2)
-                else:
-                    est_weight = 30.0  # Conservative estimated portion
-
-                gram_weight = est_weight
-                factor = est_weight / 100.0
+                # Nutritional values cannot be calculated without calibrated weight:
+                # Unknown nutrients MUST remain None, never falsely zeroed out!
                 bd = IngredientNutrientBreakdown(
                     food_id=food.id,
                     name=food.name,
                     quantity=raw_ing.quantity,
                     unit=raw_ing.unit,
-                    gram_weight=est_weight,
+                    gram_weight=None,
                     preparation_state=raw_ing.preparation_state,
                     data_confidence=DataConfidence.ESTIMATED.value,
-                    calories=round(food.calories_per_100g * factor, 2),
-                    protein=round(food.protein_per_100g * factor, 2),
-                    carbs=round(food.carbs_per_100g * factor, 2),
-                    fat=round(food.fat_per_100g * factor, 2),
-                    fiber=round(food.fiber_per_100g * factor, 2) if food.fiber_per_100g is not None else None,
-                    sugar=round(food.sugar_per_100g * factor, 2) if food.sugar_per_100g is not None else None,
-                    sodium_mg=round(food.sodium_mg_per_100g * factor, 2) if food.sodium_mg_per_100g is not None else None,
+                    calories=None,
+                    protein=None,
+                    carbs=None,
+                    fat=None,
+                    fiber=None,
+                    sugar=None,
+                    sodium_mg=None,
                 )
 
             enriched_ingredients.append(
@@ -412,43 +433,80 @@ def validate_and_enrich_recipe(
 
         else:
             # Uncataloged ingredient: Do NOT invent catalog IDs or fake nutrition!
-            unresolved_ingredients.append(
-                f"Ingredient '{raw_ing.name}' is not in verified catalog; nutritional values are estimated or unknown."
-            )
-            
-            # Approximate gram weight only if unit is standard g/ml
             norm_unit = raw_ing.unit.lower().strip()
-            if norm_unit in {"g", "gram", "grams"}:
-                est_weight = raw_ing.quantity
-            elif norm_unit in {"ml", "millilitres", "milliliters"}:
-                density = lookup_density(raw_ing.name) or 1.0
-                est_weight = raw_ing.quantity * density
-            else:
-                est_weight = 30.0  # Standard small culinary portion estimate
+            norm_name = raw_ing.name.lower().strip()
 
-            # Estimated breakdown with NULL for unverified micronutrients
-            est_bd = IngredientNutrientBreakdown(
-                food_id=None,
-                name=raw_ing.name,
-                quantity=raw_ing.quantity,
-                unit=raw_ing.unit,
-                gram_weight=est_weight,
-                preparation_state=raw_ing.preparation_state,
-                data_confidence=DataConfidence.ESTIMATED.value,
-                calories=round(est_weight * 0.8, 1),
-                protein=round(est_weight * 0.03, 1),
-                carbs=round(est_weight * 0.12, 1),
-                fat=round(est_weight * 0.02, 1),
-                fiber=None,
-                sugar=None,
-                sodium_mg=None,
-            )
+            # 1. Reliable gram conversion ONLY if supported by mass unit or documented liquid density
+            converted_weight: Optional[float] = None
+            if norm_unit in {"g", "gram", "grams"}:
+                converted_weight = round(raw_ing.quantity * 1.0, 2)
+            elif norm_unit in {"kg", "kilogram", "kilograms"}:
+                converted_weight = round(raw_ing.quantity * 1000.0, 2)
+            elif norm_unit in {"ml", "millilitre", "millilitres", "milliliter", "milliliters"}:
+                density = lookup_density(norm_name)
+                if density is not None:
+                    converted_weight = round(raw_ing.quantity * density, 2)
+            elif norm_unit in {"l", "liter", "liters", "litre", "litres"}:
+                density = lookup_density(norm_name)
+                if density is not None:
+                    converted_weight = round(raw_ing.quantity * 1000.0 * density, 2)
+            # All other units (e.g. teaspoon, tablespoon, pinch, piece, bunch, etc.):
+            # There is NO calibrated catalog portion and NO documented conversion.
+            # Never assign an arbitrary 30g or 10g fallback! converted_weight remains None.
+
+            if converted_weight is None:
+                unresolved_ingredients.append(
+                    f"Ingredient '{raw_ing.name}' ({raw_ing.quantity} {raw_ing.unit}) is not in catalog and portion unit '{raw_ing.unit}' has no verified calibration; gram weight and nutritional contribution are uncalibrated."
+                )
+            else:
+                unresolved_ingredients.append(
+                    f"Ingredient '{raw_ing.name}' is not in verified catalog; nutritional values are estimated or unknown."
+                )
+
+            # 2. Nutrition calculation for uncataloged ingredients
+            # Pure water: verified 0 kcal, 0 protein, 0 carbs, 0 fat, 0 fiber, 0 sugar, 0 sodium
+            # Spices / seasonings / other uncataloged items: macros cannot be verified without catalog data.
+            # Strictly represent unknown values as None (null), never falsely 0.0!
+            if is_pure_water(raw_ing.name):
+                est_bd = IngredientNutrientBreakdown(
+                    food_id=None,
+                    name=raw_ing.name,
+                    quantity=raw_ing.quantity,
+                    unit=raw_ing.unit,
+                    gram_weight=converted_weight,
+                    preparation_state=raw_ing.preparation_state,
+                    data_confidence=DataConfidence.ESTIMATED.value,
+                    calories=0.0,
+                    protein=0.0,
+                    carbs=0.0,
+                    fat=0.0,
+                    fiber=0.0,
+                    sugar=0.0,
+                    sodium_mg=0.0,
+                )
+            else:
+                est_bd = IngredientNutrientBreakdown(
+                    food_id=None,
+                    name=raw_ing.name,
+                    quantity=raw_ing.quantity,
+                    unit=raw_ing.unit,
+                    gram_weight=converted_weight,
+                    preparation_state=raw_ing.preparation_state,
+                    data_confidence=DataConfidence.ESTIMATED.value,
+                    calories=None,
+                    protein=None,
+                    carbs=None,
+                    fat=None,
+                    fiber=None,
+                    sugar=None,
+                    sodium_mg=None,
+                )
             enriched_ingredients.append(
                 RecipeIngredientItem(
                     name=raw_ing.name,
                     quantity=raw_ing.quantity,
                     unit=raw_ing.unit,
-                    gram_weight=est_weight,
+                    gram_weight=converted_weight,
                     preparation_state=raw_ing.preparation_state,
                     is_available=raw_ing.is_available,
                     is_pantry_staple=raw_ing.is_pantry_staple,

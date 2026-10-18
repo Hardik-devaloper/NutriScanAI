@@ -65,15 +65,19 @@ class IngredientNutrientBreakdown(BaseModel):
     name: str
     quantity: float
     unit: str
-    gram_weight: float = Field(..., gt=0)
+    gram_weight: Optional[float] = Field(
+        default=None,
+        ge=0,
+        description="Gram weight if calibrated or reliably converted; None if uncalibrated/unresolved."
+    )
     preparation_state: str = "raw"
     data_confidence: str = DataConfidence.VERIFIED.value
 
-    # Standard macros
-    calories: float = Field(..., ge=0)
-    protein: float = Field(..., ge=0)
-    carbs: float = Field(..., ge=0)
-    fat: float = Field(..., ge=0)
+    # Standard macros: NULL if unknown/uncalibrated, never zeroed out
+    calories: Optional[float] = Field(default=None, ge=0)
+    protein: Optional[float] = Field(default=None, ge=0)
+    carbs: Optional[float] = Field(default=None, ge=0)
+    fat: Optional[float] = Field(default=None, ge=0)
 
     # Optional micronutrients: NULL if unknown, never zeroed out
     fiber: Optional[float] = None
@@ -90,27 +94,31 @@ class RecipeNutritionSummary(BaseModel):
     total_weight_g: float = Field(..., ge=0)
     data_confidence: str = DataConfidence.CALCULATED.value
 
-    # Total recipe macros
-    calories: float = Field(..., ge=0)
-    protein: float = Field(..., ge=0)
-    carbs: float = Field(..., ge=0)
-    fat: float = Field(..., ge=0)
+    # Total recipe macros (NULL if ANY component ingredient has unknown/uncalibrated values)
+    calories: Optional[float] = None
+    protein: Optional[float] = None
+    carbs: Optional[float] = None
+    fat: Optional[float] = None
 
     # Total recipe optional nutrients (NULL if ANY component ingredient is unknown)
     fiber: Optional[float] = None
     sugar: Optional[float] = None
     sodium_mg: Optional[float] = None
 
-    # Completeness records for optional micronutrients
+    # Completeness records for all nutrients
+    calories_completeness: Optional[NutrientCompleteness] = None
+    protein_completeness: Optional[NutrientCompleteness] = None
+    carbs_completeness: Optional[NutrientCompleteness] = None
+    fat_completeness: Optional[NutrientCompleteness] = None
     fiber_completeness: NutrientCompleteness
     sugar_completeness: NutrientCompleteness
     sodium_completeness: NutrientCompleteness
 
-    # Per-serving split
-    per_serving_calories: float = Field(..., ge=0)
-    per_serving_protein: float = Field(..., ge=0)
-    per_serving_carbs: float = Field(..., ge=0)
-    per_serving_fat: float = Field(..., ge=0)
+    # Per-serving split (NULL if total is NULL)
+    per_serving_calories: Optional[float] = None
+    per_serving_protein: Optional[float] = None
+    per_serving_carbs: Optional[float] = None
+    per_serving_fat: Optional[float] = None
     per_serving_fiber: Optional[float] = None
     per_serving_sugar: Optional[float] = None
     per_serving_sodium_mg: Optional[float] = None

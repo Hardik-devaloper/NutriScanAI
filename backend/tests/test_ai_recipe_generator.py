@@ -407,12 +407,217 @@ class TestAIRecipeGenerator(unittest.TestCase):
 
         self.assertEqual(len(resp.ingredients), 1)
         ing = resp.ingredients[0]
+        self.assertIsNone(ing.gram_weight, "Gram weight must be None when portion unit cannot be calibrated")
         self.assertEqual(ing.data_confidence, "estimated", "Uncalibrated portion unit must be estimated, never verified")
         self.assertTrue(len(resp.unresolved_ingredients) > 0, "Must record uncalibrated portion in unresolved_ingredients")
         self.assertIn("could not be calibrated", resp.unresolved_ingredients[0])
         # Safety must fail closed!
         self.assertEqual(resp.safety.safety_status, SafetyStatus.UNRESOLVED)
         self.assertFalse(resp.safety.is_safe, "Recipe with unresolved portion unit must fail closed")
+
+    def test_uncalibrated_spices_do_not_get_30g_or_fake_calories(self):
+        """Regression test: Salt (1 tsp), Garam masala (1 tsp), and Turmeric (0.5 tsp)
+        must NOT get arbitrary 30g fallbacks or fake calories/macros.
+        Their gram_weight must be None, macros must be 0.0, and safety must fail closed."""
+        mock_db = MagicMock()
+        mock_db.scalar.return_value = None  # None of these spices are in USDA DB
+
+        raw_recipe = GeneratedRecipeRaw(
+            title="Spiced Dish",
+            description="Dish with culinary spices",
+            servings=2,
+            prep_time_minutes=5,
+            cook_time_minutes=15,
+            ingredients=[
+                GeneratedIngredientRaw(name="Salt", quantity=1.0, unit="teaspoon", preparation_state="raw"),
+                GeneratedIngredientRaw(name="Garam masala", quantity=1.0, unit="teaspoon", preparation_state="raw"),
+                GeneratedIngredientRaw(name="Turmeric powder", quantity=0.5, unit="teaspoon", preparation_state="raw"),
+            ],
+            instructions=["Mix spices and cook"],
+        )
+
+        resp = validate_and_enrich_recipe(
+            raw_recipe=raw_recipe,
+            user_profile=self.profile,
+            db=mock_db,
+            ai_metadata={"model": "gemini-flash-lite-latest"},
+        )
+
+        self.assertEqual(len(resp.ingredients), 3)
+        for ing in resp.ingredients:
+            self.assertIsNone(
+                ing.gram_weight,
+                f"Ingredient '{ing.name}' must NOT have arbitrary 30g fallback; gram_weight must be None"
+            )
+            self.assertFalse(ing.in_catalog)
+            self.assertEqual(ing.data_confidence, "estimated")
+
+        # Calories and macros must NOT be inflated with fake values, nor falsely claimed as 0.0!
+        # Because nutrients are unknown, total calories and macros must be None (preserving null).
+        self.assertIsNone(resp.nutrition.calories, "Calories must be None when all ingredient nutrients are unknown")
+        self.assertIsNone(resp.nutrition.protein)
+        self.assertIsNone(resp.nutrition.carbs)
+        self.assertIsNone(resp.nutrition.fat)
+        self.assertFalse(resp.nutrition.calories_completeness.is_complete)
+        self.assertEqual(resp.nutrition.calories_completeness.missing_count, 3)
+        self.assertEqual(resp.nutrition.total_weight_g, 0.0, "Total weight must not include uncalibrated spices")
+        self.assertEqual(resp.nutrition.data_confidence, "estimated")
+
+        # Unresolved ingredients must report all 3 spices
+        self.assertEqual(len(resp.unresolved_ingredients), 3)
+        for unres in resp.unresolved_ingredients:
+            self.assertIn("has no verified calibration", unres)
+
+        # Safety must fail closed!
+        self.assertEqual(resp.safety.safety_status, SafetyStatus.UNRESOLVED)
+        self.assertFalse(resp.safety.is_safe, "Recipe with uncataloged uncalibrated spices must fail closed")
+
+    def test_water_volume_density_conversion_and_zero_macros(self):
+        """Regression test: Water (150 ml) converts via documented density (1.00 g/ml) to 150g,
+        but must have 0 kcal, 0g protein, 0g carbs, and 0g fat (never 120 kcal or 18g carbs)."""
+        mock_db = MagicMock()
+        mock_db.scalar.return_value = None  # Water is uncataloged
+
+        raw_recipe = GeneratedRecipeRaw(
+            title="Hydration Step",
+            description="Water addition",
+            servings=1,
+            prep_time_minutes=1,
+            cook_time_minutes=0,
+            ingredients=[
+                GeneratedIngredientRaw(name="Water", quantity=150.0, unit="ml", preparation_state="raw"),
+            ],
+            instructions=["Add water"],
+        )
+
+        resp = validate_and_enrich_recipe(
+            raw_recipe=raw_recipe,
+            user_profile=self.profile,
+            db=mock_db,
+            ai_metadata={"model": "gemini-flash-lite-latest"},
+        )
+
+        self.assertEqual(len(resp.ingredients), 1)
+        ing = resp.ingredients[0]
+        self.assertEqual(ing.gram_weight, 150.0, "150 ml water with 1.00 g/ml density must convert to 150.0g")
+        self.assertEqual(resp.nutrition.total_weight_g, 150.0)
+
+        # Pure water has verified 0.0 nutrients
+        self.assertEqual(resp.nutrition.calories, 0.0, "Water must have 0.0 calories, never 120.0 kcal")
+        self.assertEqual(resp.nutrition.protein, 0.0, "Water must have 0.0g protein, never 4.5g")
+        self.assertEqual(resp.nutrition.carbs, 0.0, "Water must have 0.0g carbs, never 18.0g")
+        self.assertEqual(resp.nutrition.fat, 0.0, "Water must have 0.0g fat, never 3.0g")
+        self.assertTrue(resp.nutrition.calories_completeness.is_complete)
+
+    def test_catalog_ingredient_unknown_teaspoon_unit_fails_closed(self):
+        """Regression test: When a catalog ingredient (e.g. Onion) is requested in an uncalibrated unit
+        such as 'teaspoon' (which is not in Onion's catalog portions), it must NOT fall back to 30g.
+        gram_weight must be None, it must be logged in unresolved_ingredients, and fail closed."""
+        portion_onion = FoodPortion(id=10, food_id=4, unit_name="medium onion", gram_weight=110.0, is_default=True)
+        food_onion = Food(
+            id=4,
+            name="Onion",
+            category="Vegetables & Produce",
+            dietary_type="vegan",
+            data_source="USDA_FDC",
+            preparation_type="raw",
+            data_confidence="verified",
+            calories_per_100g=40.0,
+            protein_per_100g=1.1,
+            carbs_per_100g=9.34,
+            fat_per_100g=0.1,
+            portions=[portion_onion],
+        )
+
+        mock_db = MagicMock()
+        mock_db.scalar.return_value = food_onion
+
+        raw_recipe = GeneratedRecipeRaw(
+            title="Teaspoon of Onion Dish",
+            description="Dish with onion in teaspoons",
+            servings=2,
+            prep_time_minutes=5,
+            cook_time_minutes=10,
+            ingredients=[
+                GeneratedIngredientRaw(name="Onion", quantity=1.0, unit="teaspoon", preparation_state="raw"),
+            ],
+            instructions=["Cook onion"],
+        )
+
+        resp = validate_and_enrich_recipe(
+            raw_recipe=raw_recipe,
+            user_profile=self.profile,
+            db=mock_db,
+            ai_metadata={"model": "gemini-flash-lite-latest"},
+        )
+
+        self.assertEqual(len(resp.ingredients), 1)
+        ing = resp.ingredients[0]
+        self.assertIsNone(ing.gram_weight, "Uncalibrated teaspoon unit for Onion must NOT be assigned 30g; gram_weight must be None")
+        self.assertTrue(ing.in_catalog)
+        self.assertEqual(ing.data_confidence, "estimated")
+
+        # Unknown macros must be None, not 0.0
+        self.assertIsNone(resp.nutrition.calories, "Calories must be None when portion cannot be calibrated")
+        self.assertIsNone(resp.nutrition.protein)
+        self.assertIsNone(resp.nutrition.carbs)
+        self.assertIsNone(resp.nutrition.fat)
+        self.assertFalse(resp.nutrition.calories_completeness.is_complete)
+
+        self.assertTrue(len(resp.unresolved_ingredients) > 0)
+        self.assertIn("could not be calibrated", resp.unresolved_ingredients[0])
+
+        self.assertEqual(resp.safety.safety_status, SafetyStatus.UNRESOLVED)
+        self.assertFalse(resp.safety.is_safe, "Recipe with uncalibrated portion unit on catalog food must fail closed")
+
+    def test_partial_nutrition_preserves_known_subtotals_and_fails_verified_confidence(self):
+        """When a recipe contains both verified catalog ingredients and uncataloged/uncalibrated items:
+        1. Known nutrient subtotals from catalog foods are strictly preserved in completeness metadata.
+        2. Incomplete totals evaluate to None (null) rather than falsely certified numbers or zeros.
+        3. Data confidence remains 'estimated', never 'calculated' or 'verified'.
+        4. Safety fails closed (UNRESOLVED, is_safe = False)."""
+        mock_db = MagicMock()
+        mock_db.scalar.return_value = self.food_oats
+
+        raw_recipe = GeneratedRecipeRaw(
+            title="Oatmeal with Pinch of Salt",
+            description="Oats seasoned with salt",
+            servings=2,
+            prep_time_minutes=5,
+            cook_time_minutes=5,
+            ingredients=[
+                GeneratedIngredientRaw(name="Rolled oats", quantity=100.0, unit="g", preparation_state="raw"),
+                GeneratedIngredientRaw(name="Salt", quantity=1.0, unit="pinch", preparation_state="raw"),
+            ],
+            instructions=["Cook oats, add pinch of salt"],
+        )
+
+        resp = validate_and_enrich_recipe(
+            raw_recipe=raw_recipe,
+            user_profile=self.profile,
+            db=mock_db,
+            ai_metadata={"model": "gemini-flash-lite-latest"},
+        )
+
+        # Oats is catalog verified; Salt is uncataloged
+        self.assertTrue(resp.ingredients[0].in_catalog)
+        self.assertEqual(resp.ingredients[0].gram_weight, 100.0)
+
+        # Incomplete macro totals evaluate to None (never 0.0 or falsely certified complete)
+        self.assertIsNone(resp.nutrition.calories, "Total calories must be None when any ingredient is unknown")
+        self.assertIsNone(resp.nutrition.per_serving_calories)
+        self.assertFalse(resp.nutrition.calories_completeness.is_complete)
+
+        # Verified oats nutrition is preserved in known_subtotal!
+        self.assertEqual(resp.nutrition.calories_completeness.known_subtotal, 379.0)
+        self.assertEqual(resp.nutrition.protein_completeness.known_subtotal, 13.15)
+        self.assertEqual(resp.nutrition.carbs_completeness.known_subtotal, 67.7)
+        self.assertEqual(resp.nutrition.fat_completeness.known_subtotal, 6.52)
+
+        # Data confidence must be estimated, never verified or calculated
+        self.assertEqual(resp.nutrition.data_confidence, "estimated")
+        self.assertEqual(resp.safety.safety_status, SafetyStatus.UNRESOLVED)
+        self.assertFalse(resp.safety.is_safe)
 
 
 if __name__ == "__main__":
