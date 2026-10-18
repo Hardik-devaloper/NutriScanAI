@@ -2,6 +2,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from app.core.config import settings
 from app.models.food import Food, FoodPortion
 from app.models.profile import UserProfile
 from app.schemas.nutrition import SafetyStatus
@@ -103,10 +104,18 @@ class TestAIRecipeGenerator(unittest.TestCase):
 
     # 2. GeminiProvider Unit Tests
     def test_gemini_provider_missing_key_raises_configuration_error(self):
-        provider = GeminiProvider(api_key=None)
+        with patch.object(settings, "gemini_api_key", None):
+            provider = GeminiProvider(api_key=None)
+            with self.assertRaises(AIConfigurationError) as ctx:
+                import asyncio
+                asyncio.run(provider.generate_structured_recipe("prompt", "system"))
+            self.assertIn("Gemini API key is not configured", str(ctx.exception))
+
+        # Explicitly empty key must also raise AIConfigurationError
+        empty_provider = GeminiProvider(api_key="")
         with self.assertRaises(AIConfigurationError) as ctx:
             import asyncio
-            asyncio.run(provider.generate_structured_recipe("prompt", "system"))
+            asyncio.run(empty_provider.generate_structured_recipe("prompt", "system"))
         self.assertIn("Gemini API key is not configured", str(ctx.exception))
 
     @patch("app.services.ai_recipe_generator._send_gemini_request")

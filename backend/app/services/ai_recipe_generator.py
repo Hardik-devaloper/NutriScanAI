@@ -161,7 +161,7 @@ class GeminiProvider(BaseAIProvider):
         model_name: Optional[str] = None,
         timeout_seconds: Optional[int] = None,
     ) -> None:
-        self.api_key = api_key or settings.gemini_api_key
+        self.api_key = settings.gemini_api_key if api_key is None else api_key
         self.model_name = model_name or settings.ai_model_name
         self.timeout_seconds = timeout_seconds or settings.ai_timeout_seconds
 

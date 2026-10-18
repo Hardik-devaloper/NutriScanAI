@@ -29,7 +29,7 @@ class Settings(BaseSettings):
     # AI Recipe Generator Configuration (Checkpoint D)
     ai_provider: str = Field("gemini", description="AI provider to use ('gemini')")
     gemini_api_key: Optional[str] = Field(None, description="API key for Google Gemini")
-    ai_model_name: str = Field("gemini-2.5-flash", description="Configured Gemini model name")
+    ai_model_name: str = Field("gemini-flash-lite-latest", description="Configured Gemini model name")
     ai_timeout_seconds: int = Field(15, description="Timeout in seconds for AI generation")
     ai_max_retries: int = Field(1, description="Max retry attempts for AI provider calls")
     rate_limit_recipe_requests: int = Field(5, description="Max recipe generation requests per user per window")
