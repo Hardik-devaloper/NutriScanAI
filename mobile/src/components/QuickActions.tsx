@@ -21,6 +21,7 @@ export interface QuickActionsProps {
   onAddFood: () => void;
   onBarcodeScan: () => void;
   onOpenAssistant: () => void;
+  onGenerateRecipe?: () => void;
 }
 
 export const QuickActions: React.FC<QuickActionsProps> = ({
@@ -28,6 +29,7 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
   onAddFood,
   onBarcodeScan,
   onOpenAssistant,
+  onGenerateRecipe,
 }) => {
   return (
     <View style={styles.container}>
@@ -109,6 +111,36 @@ export const QuickActions: React.FC<QuickActionsProps> = ({
           <Text style={styles.actionSubtitle}>Smart advice</Text>
         </Pressable>
       </View>
+
+      {/* Prominent Dynamic AI Recipe Generator Hero Banner */}
+      {onGenerateRecipe && (
+        <Pressable
+          onPress={onGenerateRecipe}
+          style={({ pressed }) => [
+            styles.recipeHeroCard,
+            pressed && styles.recipeHeroCardPressed,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel="Open AI Recipe Generator"
+          accessibilityHint="Generate dynamic recipes from available ingredients"
+        >
+          <View style={styles.recipeHeroIconBox}>
+            <Text style={styles.recipeHeroIcon}>🍳</Text>
+          </View>
+          <View style={styles.recipeHeroContent}>
+            <View style={styles.recipeHeroTitleRow}>
+              <Text style={styles.recipeHeroTitle}>AI Recipe Generator</Text>
+              <View style={styles.recipeHeroPill}>
+                <Text style={styles.recipeHeroPillText}>AI CHEF</Text>
+              </View>
+            </View>
+            <Text style={styles.recipeHeroSubtitle}>
+              Cook with what you have • Allergen & macro verified
+            </Text>
+          </View>
+          <Text style={styles.recipeHeroChevron}>→</Text>
+        </Pressable>
+      )}
     </View>
   );
 };
@@ -199,5 +231,66 @@ const styles = StyleSheet.create({
     color: colors.text.muted,
     textAlign: 'center',
     marginTop: 1,
+  },
+  recipeHeroCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.background.card,
+    borderRadius: radii.md,
+    borderWidth: 1.5,
+    borderColor: colors.primary.light,
+    padding: spacing.md,
+    marginTop: spacing.sm,
+    gap: spacing.md,
+    ...shadows.subtle,
+  },
+  recipeHeroCardPressed: {
+    backgroundColor: colors.primary.subtle,
+    transform: [{ scale: 0.99 }],
+  },
+  recipeHeroIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: radii.md,
+    backgroundColor: colors.primary.soft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  recipeHeroIcon: {
+    fontSize: 22,
+  },
+  recipeHeroContent: {
+    flex: 1,
+  },
+  recipeHeroTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  recipeHeroTitle: {
+    ...typography.bodyBold,
+    color: colors.primary.dark,
+  },
+  recipeHeroPill: {
+    backgroundColor: colors.primary.soft,
+    borderRadius: radii.xs,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  recipeHeroPillText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: colors.primary.base,
+    letterSpacing: 0.5,
+  },
+  recipeHeroSubtitle: {
+    ...typography.caption,
+    color: colors.text.muted,
+    marginTop: 2,
+  },
+  recipeHeroChevron: {
+    fontSize: 18,
+    color: colors.primary.base,
+    fontWeight: '700',
   },
 });

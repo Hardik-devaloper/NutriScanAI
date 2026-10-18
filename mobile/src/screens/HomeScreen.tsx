@@ -54,6 +54,7 @@ import { AddFoodModal } from '../components/AddFoodModal';
 import { StateSwitcher } from '../components/StateSwitcher';
 import { BottomTabBar } from '../components/BottomTabBar';
 import { Button } from '../components/Button';
+import { RecipeGeneratorModal } from '../components/RecipeGeneratorModal';
 import { useAuth } from '../context/AuthContext';
 
 const formatDietary = (diet?: string) => {
@@ -167,6 +168,7 @@ export const HomeScreen: React.FC = () => {
   const [scannerMode, setScannerMode] = useState<'camera' | 'barcode'>('camera');
   const [aiCoachVisible, setAiCoachVisible] = useState(false);
   const [aiPromptResponse, setAiPromptResponse] = useState<string | null>(null);
+  const [recipeGeneratorVisible, setRecipeGeneratorVisible] = useState(false);
 
   // Recalculate daily totals whenever meals change using shared calculateMealTotals helper
   const recalculateDailyData = (updatedMeals: MealSectionData[], waterMl?: number, steps?: number): DailySummary => {
@@ -362,6 +364,7 @@ export const HomeScreen: React.FC = () => {
                       setAiPromptResponse(null);
                       setAiCoachVisible(true);
                     }}
+                    onGenerateRecipe={() => setRecipeGeneratorVisible(true)}
                   />
 
                   {/* Daily Macro Progress Summary */}
@@ -421,10 +424,16 @@ export const HomeScreen: React.FC = () => {
                 Detailed meal-by-meal timeline and micronutrient breakdown.
               </Text>
               <Button
+                title="🍳 Generate Recipe with AI"
+                variant="outline"
+                onPress={() => setRecipeGeneratorVisible(true)}
+                style={{ marginTop: spacing.sm }}
+              />
+              <Button
                 title="Return to Dashboard"
                 variant="primary"
                 onPress={() => setActiveTab('home')}
-                style={{ marginTop: spacing.lg }}
+                style={{ marginTop: spacing.sm }}
               />
             </View>
           )}
@@ -973,6 +982,12 @@ export const HomeScreen: React.FC = () => {
           </View>
         </View>
       </Modal>
+
+      {/* AI Recipe Generator Modal */}
+      <RecipeGeneratorModal
+        visible={recipeGeneratorVisible}
+        onClose={() => setRecipeGeneratorVisible(false)}
+      />
     </SafeAreaView>
   );
 };
