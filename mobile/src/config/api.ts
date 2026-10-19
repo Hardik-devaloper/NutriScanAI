@@ -26,5 +26,12 @@ export const API_CONFIG = {
     PROFILE_ME: '/api/v1/profile/me',
     RECIPES_GENERATE: '/api/v1/recipes/generate',
     HEALTH: '/health',
+    // Food Catalog Endpoints (Checkpoint C)
+    FOODS_SEARCH: '/api/v1/foods/search',
+    FOODS_DETAIL: (id: number | string) => `/api/v1/foods/${id}`,
+    // Food Diary Endpoints (Checkpoint C)
+    DIARY_ENTRIES: '/api/v1/diary/entries',
+    DIARY_ENTRY: (id: number | string) => `/api/v1/diary/entries/${id}`,
+    DIARY_SUMMARY: '/api/v1/diary/summary',
   },
 };

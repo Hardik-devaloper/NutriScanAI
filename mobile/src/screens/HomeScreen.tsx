@@ -12,7 +12,7 @@
  * - Fully accessible with zero dead buttons.
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -26,6 +26,7 @@ import {
   Pressable,
   ActivityIndicator,
   Platform,
+  Alert,
 } from 'react-native';
 import { colors } from '../theme/colors';
 import { radii, spacing, layout, shadows } from '../theme/spacing';
@@ -38,6 +39,7 @@ import {
   DashboardMode,
   NavigationTab,
   calculateMealTotals,
+  DailyDiarySummary,
 } from '../types/nutrition';
 import {
   ActivityLevel,
@@ -51,11 +53,19 @@ import { WaterTracker } from '../components/WaterTracker';
 import { ActivityCard } from '../components/ActivityCard';
 import { QuickActions } from '../components/QuickActions';
 import { AddFoodModal } from '../components/AddFoodModal';
+import { EditFoodModal } from '../components/EditFoodModal';
 import { StateSwitcher } from '../components/StateSwitcher';
 import { BottomTabBar } from '../components/BottomTabBar';
 import { Button } from '../components/Button';
 import { RecipeGeneratorModal } from '../components/RecipeGeneratorModal';
 import { useAuth } from '../context/AuthContext';
+import { diaryApi, ApiError } from '../services/api';
+import {
+  getTodayDateString,
+  offsetDate,
+  formatDateDisplay,
+  mapDailyDiarySummaryToDailyData,
+} from '../utils/diaryHelpers';
 
 const formatDietary = (diet?: string) => {
   if (!diet) return 'Not set';
@@ -95,6 +105,7 @@ const getBmiCategory = (bmi?: number) => {
 export const HomeScreen: React.FC = () => {
   const {
     user,
+    token,
     logout,
     isGuestMode,
     setGuestMode,
@@ -146,8 +157,19 @@ export const HomeScreen: React.FC = () => {
     });
   };
 
-  // Active daily summary state (starts with sample data)
-  const [dailyData, setDailyData] = useState<DailySummary>(SAMPLE_DAILY_SUMMARY);
+  // Active selected date in canonical YYYY-MM-DD
+  const [selectedDate, setSelectedDate] = useState<string>(getTodayDateString);
+
+  // Real backend diary state
+  const [isLoadingDiary, setIsLoadingDiary] = useState<boolean>(false);
+  const [diaryError, setDiaryError] = useState<string | null>(null);
+  const [serverSummary, setServerSummary] = useState<DailyDiarySummary | null>(null);
+  const diaryReqCounter = useRef<number>(0);
+
+  // Active daily summary state
+  const [dailyData, setDailyData] = useState<DailySummary>(
+    isGuestMode ? SAMPLE_DAILY_SUMMARY : EMPTY_DAILY_SUMMARY
+  );
   const [dashboardMode, setDashboardMode] = useState<DashboardMode>('normal');
   const [activeTab, setActiveTab] = useState<NavigationTab>('home');
 
@@ -164,13 +186,73 @@ export const HomeScreen: React.FC = () => {
   // Modal states
   const [addFoodVisible, setAddFoodVisible] = useState(false);
   const [targetMealType, setTargetMealType] = useState<MealType>('breakfast');
+  const [editModalVisible, setEditModalVisible] = useState(false);
+  const [editItem, setEditItem] = useState<FoodItem | null>(null);
+  const [editItemMealType, setEditItemMealType] = useState<MealType>('breakfast');
+
   const [scannerPreviewVisible, setScannerPreviewVisible] = useState(false);
   const [scannerMode, setScannerMode] = useState<'camera' | 'barcode'>('camera');
   const [aiCoachVisible, setAiCoachVisible] = useState(false);
   const [aiPromptResponse, setAiPromptResponse] = useState<string | null>(null);
   const [recipeGeneratorVisible, setRecipeGeneratorVisible] = useState(false);
 
-  // Recalculate daily totals whenever meals change using shared calculateMealTotals helper
+  // Fetch authoritative diary from backend for the selected date
+  const fetchDiaryData = useCallback(
+    async (targetDate: string, isSilent = false) => {
+      if (!token || isGuestMode) {
+        return;
+      }
+
+      const reqId = ++diaryReqCounter.current;
+      if (!isSilent) {
+        setIsLoadingDiary(true);
+      }
+      setDiaryError(null);
+
+      try {
+        const summary = await diaryApi.getSummary(token, targetDate);
+        if (reqId === diaryReqCounter.current) {
+          setServerSummary(summary);
+          setDailyData((prev) =>
+            mapDailyDiarySummaryToDailyData(
+              summary,
+              prev.water.consumedMl,
+              prev.activity.steps
+            )
+          );
+          setIsLoadingDiary(false);
+        }
+      } catch (err: any) {
+        if (reqId === diaryReqCounter.current) {
+          setIsLoadingDiary(false);
+          setDiaryError(
+            err instanceof ApiError
+              ? err.message
+              : 'Unable to sync daily nutrition diary. Please check your network connection.'
+          );
+        }
+      }
+    },
+    [token, isGuestMode]
+  );
+
+  // Load diary on mount and whenever token, guest mode, or selectedDate changes
+  useEffect(() => {
+    if (token && !isGuestMode) {
+      fetchDiaryData(selectedDate);
+    } else {
+      setServerSummary(null);
+      setDiaryError(null);
+      setIsLoadingDiary(false);
+      if (dashboardMode === 'normal') {
+        setDailyData(SAMPLE_DAILY_SUMMARY);
+      } else {
+        setDailyData(EMPTY_DAILY_SUMMARY);
+      }
+    }
+  }, [token, isGuestMode, selectedDate, fetchDiaryData]);
+
+  // Recalculate daily totals whenever meals change locally (used in guest mode or optimistic fallback)
   const recalculateDailyData = (updatedMeals: MealSectionData[], waterMl?: number, steps?: number): DailySummary => {
     const totals = calculateMealTotals(updatedMeals);
 
@@ -206,32 +288,102 @@ export const HomeScreen: React.FC = () => {
 
   // Add food handler
   const handleAddFood = (mealType: MealType, newFood: FoodItem) => {
-    const updatedMeals = dailyData.meals.map((meal) => {
-      if (meal.type === mealType) {
-        return {
-          ...meal,
-          items: [...meal.items, newFood],
-        };
-      }
-      return meal;
-    });
-
-    setDailyData(recalculateDailyData(updatedMeals));
+    if (token && !isGuestMode) {
+      // Authoritative sync from backend (avoid creating a duplicate second entry)
+      fetchDiaryData(selectedDate, true);
+    } else {
+      const updatedMeals = dailyData.meals.map((meal) => {
+        if (meal.type === mealType) {
+          return {
+            ...meal,
+            items: [...meal.items, newFood],
+          };
+        }
+        return meal;
+      });
+      setDailyData(recalculateDailyData(updatedMeals));
+    }
   };
 
-  // Remove food handler
-  const handleRemoveFood = (mealType: MealType, foodId: string) => {
-    const updatedMeals = dailyData.meals.map((meal) => {
-      if (meal.type === mealType) {
-        return {
-          ...meal,
-          items: meal.items.filter((item) => item.id !== foodId),
-        };
-      }
-      return meal;
-    });
+  // Open Edit Food modal
+  const openEditFood = (mealType: MealType, food: FoodItem) => {
+    setEditItem(food);
+    setEditItemMealType(mealType);
+    setEditModalVisible(true);
+  };
 
-    setDailyData(recalculateDailyData(updatedMeals));
+  // Save Edit Food handler
+  const handleSaveEditFood = (updatedMealType: MealType, updatedFood: FoodItem) => {
+    if (token && !isGuestMode) {
+      fetchDiaryData(selectedDate, true);
+    } else {
+      const updatedMeals = dailyData.meals.map((meal) => {
+        if (meal.type === editItemMealType && editItemMealType !== updatedMealType) {
+          return { ...meal, items: meal.items.filter((i) => i.id !== updatedFood.id) };
+        }
+        if (meal.type === updatedMealType) {
+          const idx = meal.items.findIndex((i) => i.id === updatedFood.id);
+          if (idx >= 0) {
+            const copy = [...meal.items];
+            copy[idx] = updatedFood;
+            return { ...meal, items: copy };
+          }
+          return { ...meal, items: [...meal.items, updatedFood] };
+        }
+        return meal;
+      });
+      setDailyData(recalculateDailyData(updatedMeals));
+    }
+  };
+
+  // Remove food handler with confirmation
+  const handleRemoveFood = (mealType: MealType, foodId: string) => {
+    const meal = dailyData.meals.find((m) => m.type === mealType);
+    const item = meal?.items.find((i) => i.id === foodId);
+    const itemName = item?.name || 'this food item';
+
+    const performDelete = async () => {
+      if (token && !isGuestMode) {
+        try {
+          await diaryApi.deleteEntry(token, foodId);
+          fetchDiaryData(selectedDate, true);
+        } catch (err: any) {
+          const msg =
+            err instanceof ApiError ? err.message : 'Could not delete diary entry.';
+          if (Platform.OS === 'web') {
+            window.alert(`Error: ${msg}`);
+          } else {
+            Alert.alert('Delete Failed', msg);
+          }
+        }
+      } else {
+        const updatedMeals = dailyData.meals.map((m) => {
+          if (m.type === mealType) {
+            return {
+              ...m,
+              items: m.items.filter((i) => i.id !== foodId),
+            };
+          }
+          return m;
+        });
+        setDailyData(recalculateDailyData(updatedMeals));
+      }
+    };
+
+    if (Platform.OS === 'web') {
+      if (window.confirm(`Are you sure you want to remove "${itemName}" from ${mealType}?`)) {
+        performDelete();
+      }
+    } else {
+      Alert.alert(
+        'Remove Food Entry',
+        `Are you sure you want to remove "${itemName}" from ${mealType}?`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Remove', style: 'destructive', onPress: performDelete },
+        ]
+      );
+    }
   };
 
   // Water handlers
@@ -330,12 +482,99 @@ export const HomeScreen: React.FC = () => {
             </Pressable>
           </View>
 
-          {/* Sample Data Notice & State Switcher */}
-          <StateSwitcher
-            currentMode={dashboardMode}
-            onSelectMode={handleSelectMode}
-            onResetData={handleResetData}
-          />
+          {/* Date Navigation Bar */}
+          <View style={styles.dateNavContainer}>
+            <Pressable
+              style={({ pressed }) => [
+                styles.dateNavButton,
+                pressed && styles.dateNavButtonPressed,
+              ]}
+              onPress={() => setSelectedDate((cur) => offsetDate(cur, -1))}
+              accessibilityRole="button"
+              accessibilityLabel="Previous day"
+            >
+              <Text style={styles.dateNavArrow}>◀</Text>
+              <Text style={styles.dateNavButtonText}>Prev</Text>
+            </Pressable>
+
+            <View style={styles.dateCenterArea}>
+              <Text style={styles.dateNavDisplay}>{formatDateDisplay(selectedDate)}</Text>
+              <Text style={styles.dateNavIso}>{selectedDate}</Text>
+            </View>
+
+            <Pressable
+              style={({ pressed }) => [
+                styles.dateNavButton,
+                pressed && styles.dateNavButtonPressed,
+              ]}
+              onPress={() => setSelectedDate((cur) => offsetDate(cur, 1))}
+              accessibilityRole="button"
+              accessibilityLabel="Next day"
+            >
+              <Text style={styles.dateNavButtonText}>Next</Text>
+              <Text style={styles.dateNavArrow}>▶</Text>
+            </Pressable>
+
+            {selectedDate !== getTodayDateString() && (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.todayBadge,
+                  pressed && styles.todayBadgePressed,
+                ]}
+                onPress={() => setSelectedDate(getTodayDateString())}
+                accessibilityRole="button"
+                accessibilityLabel="Jump to today"
+              >
+                <Text style={styles.todayBadgeText}>Today</Text>
+              </Pressable>
+            )}
+          </View>
+
+          {/* Sync status / Error Banners */}
+          {token && !isGuestMode ? (
+            <View style={styles.syncStatusRow}>
+              {isLoadingDiary ? (
+                <View style={styles.syncBadgeLoading}>
+                  <ActivityIndicator size="small" color={colors.primary.base} />
+                  <Text style={styles.syncBadgeLoadingText}>Syncing diary with server...</Text>
+                </View>
+              ) : diaryError ? (
+                <View style={styles.diaryErrorCard}>
+                  <Text style={styles.diaryErrorText}>⚠️ {diaryError}</Text>
+                  <Pressable
+                    style={styles.retryButton}
+                    onPress={() => fetchDiaryData(selectedDate)}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry syncing diary"
+                  >
+                    <Text style={styles.retryButtonText}>Retry</Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={styles.syncBadgeConnected}>
+                  <View style={styles.liveDot} />
+                  <Text style={styles.syncBadgeConnectedText}>
+                    Live Food Diary • {selectedDate}
+                  </Text>
+                </View>
+              )}
+            </View>
+          ) : (
+            <View style={styles.guestNoticeBadge}>
+              <Text style={styles.guestNoticeText}>
+                💡 Guest Preview Mode • Changes are local. Sign in to save your diary across devices.
+              </Text>
+            </View>
+          )}
+
+          {/* State Switcher for Preview / Guest Testing */}
+          {isGuestMode && (
+            <StateSwitcher
+              currentMode={dashboardMode}
+              onSelectMode={handleSelectMode}
+              onResetData={handleResetData}
+            />
+          )}
 
           {/* Render Tab Content */}
           {activeTab === 'home' && (
@@ -374,6 +613,7 @@ export const HomeScreen: React.FC = () => {
                     carbs={dailyData.carbs}
                     fat={dailyData.fat}
                     streakDays={dailyData.streakDays}
+                    micronutrients={serverSummary?.micronutrients}
                   />
 
                   {/* Meal Cards Section */}
@@ -395,6 +635,7 @@ export const HomeScreen: React.FC = () => {
                       meal={meal}
                       onAddFood={openAddFoodForMeal}
                       onRemoveFood={handleRemoveFood}
+                      onEditFood={openEditFood}
                     />
                   ))}
 
@@ -415,27 +656,52 @@ export const HomeScreen: React.FC = () => {
             </>
           )}
 
-          {/* Placeholder for Food Diary tab */}
+          {/* Interactive Food Diary tab */}
           {activeTab === 'food' && (
-            <View style={styles.tabPlaceholderContainer}>
-              <Text style={styles.tabPlaceholderIcon}>🥗</Text>
-              <Text style={styles.tabPlaceholderTitle}>Food Diary & History</Text>
-              <Text style={styles.tabPlaceholderDesc}>
-                Detailed meal-by-meal timeline and micronutrient breakdown.
-              </Text>
-              <Button
-                title="🍳 Generate Recipe with AI"
-                variant="outline"
-                onPress={() => setRecipeGeneratorVisible(true)}
-                style={{ marginTop: spacing.sm }}
+            <>
+              {/* Daily Macro Progress with Micronutrients */}
+              <MacroProgress
+                calories={dailyData.calories}
+                protein={dailyData.protein}
+                carbs={dailyData.carbs}
+                fat={dailyData.fat}
+                streakDays={dailyData.streakDays}
+                micronutrients={serverSummary?.micronutrients}
               />
-              <Button
-                title="Return to Dashboard"
-                variant="primary"
-                onPress={() => setActiveTab('home')}
-                style={{ marginTop: spacing.sm }}
-              />
-            </View>
+
+              {/* Meal Cards Section */}
+              <View style={styles.sectionHeaderRow}>
+                <Text style={styles.sectionTitle}>
+                  Diary Entries ({dailyData.meals.reduce((acc, m) => acc + m.items.length, 0)})
+                </Text>
+                <Pressable
+                  onPress={() => openAddFoodForMeal('breakfast')}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add food to meal"
+                >
+                  <Text style={styles.quickAddText}>＋ Add Food</Text>
+                </Pressable>
+              </View>
+
+              {dailyData.meals.map((meal) => (
+                <MealCard
+                  key={meal.type}
+                  meal={meal}
+                  onAddFood={openAddFoodForMeal}
+                  onRemoveFood={handleRemoveFood}
+                  onEditFood={openEditFood}
+                />
+              ))}
+
+              <View style={{ marginTop: spacing.md }}>
+                <Button
+                  title="🍳 Generate Recipe with AI"
+                  variant="outline"
+                  onPress={() => setRecipeGeneratorVisible(true)}
+                />
+              </View>
+            </>
           )}
 
           {/* Placeholder for Workouts tab */}
@@ -739,8 +1005,24 @@ export const HomeScreen: React.FC = () => {
       <AddFoodModal
         visible={addFoodVisible}
         initialMealType={targetMealType}
+        selectedDate={selectedDate}
+        token={token}
         onClose={() => setAddFoodVisible(false)}
         onAddFood={handleAddFood}
+      />
+
+      {/* Edit Food Interactive Modal */}
+      <EditFoodModal
+        visible={editModalVisible}
+        item={editItem}
+        currentMealType={editItemMealType}
+        selectedDate={selectedDate}
+        token={token}
+        onClose={() => {
+          setEditModalVisible(false);
+          setEditItem(null);
+        }}
+        onSaveSuccess={handleSaveEditFood}
       />
 
       {/* Scanner Feature Preview Modal */}
@@ -1392,5 +1674,157 @@ const styles = StyleSheet.create({
   modalChipTextActive: {
     color: colors.primary.base,
     fontWeight: '700',
+  },
+  dateNavContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.background.card,
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs + 2,
+    marginBottom: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+    ...shadows.sm,
+  },
+  dateNavButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+    borderRadius: radii.sm,
+    backgroundColor: colors.background.subtle,
+  },
+  dateNavButtonPressed: {
+    opacity: 0.7,
+  },
+  dateNavArrow: {
+    fontSize: 12,
+    color: colors.primary.base,
+    marginHorizontal: 2,
+  },
+  dateNavButtonText: {
+    ...typography.caption,
+    color: colors.text.primary,
+    fontWeight: '600',
+  },
+  dateCenterArea: {
+    alignItems: 'center',
+    flex: 1,
+  },
+  dateNavDisplay: {
+    ...typography.bodyMedium,
+    color: colors.text.primary,
+    fontWeight: '700',
+  },
+  dateNavIso: {
+    ...typography.caption,
+    color: colors.text.muted,
+    fontSize: 11,
+  },
+  todayBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radii.full,
+    backgroundColor: colors.primary.soft,
+    borderWidth: 1,
+    borderColor: colors.primary.base,
+    marginLeft: 6,
+  },
+  todayBadgePressed: {
+    opacity: 0.7,
+  },
+  todayBadgeText: {
+    ...typography.caption,
+    color: colors.primary.base,
+    fontWeight: '700',
+    fontSize: 10,
+  },
+  syncStatusRow: {
+    marginBottom: spacing.sm,
+  },
+  syncBadgeConnected: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
+    borderWidth: 1,
+    borderRadius: radii.full,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+  },
+  liveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#10B981',
+    marginRight: 6,
+  },
+  syncBadgeConnectedText: {
+    ...typography.caption,
+    color: '#065F46',
+    fontWeight: '600',
+    fontSize: 11,
+  },
+  syncBadgeLoading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: colors.background.subtle,
+    borderRadius: radii.full,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    alignSelf: 'flex-start',
+    gap: 6,
+  },
+  syncBadgeLoadingText: {
+    ...typography.caption,
+    color: colors.text.secondary,
+    fontWeight: '500',
+  },
+  diaryErrorCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FECACA',
+    borderRadius: radii.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs + 2,
+    marginBottom: spacing.xs,
+  },
+  diaryErrorText: {
+    ...typography.caption,
+    color: '#DC2626',
+    fontWeight: '500',
+    flex: 1,
+    marginRight: spacing.sm,
+  },
+  retryButton: {
+    backgroundColor: '#DC2626',
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 4,
+    borderRadius: radii.sm,
+  },
+  retryButtonText: {
+    ...typography.caption,
+    color: '#FFFFFF',
+    fontWeight: '700',
+  },
+  guestNoticeBadge: {
+    backgroundColor: colors.background.subtle,
+    borderRadius: radii.sm,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 5,
+    marginBottom: spacing.sm,
+    borderWidth: 1,
+    borderColor: colors.background.border,
+  },
+  guestNoticeText: {
+    ...typography.caption,
+    color: colors.text.secondary,
+    fontSize: 11,
   },
 });

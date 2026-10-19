@@ -21,6 +21,16 @@ import {
   RecipeGenerationRequest,
   RecipeGenerationResponse,
 } from '../types/recipe';
+import {
+  DailyDiarySummary,
+  DiaryDeleteResponse,
+  FoodDetailResponse,
+  FoodSearchItem,
+  MealEntry,
+  MealEntryCreate,
+  MealEntryUpdate,
+  MealType,
+} from '../types/nutrition';
 
 /**
  * Standardized API error parser
@@ -287,4 +297,207 @@ export const recipeApi = {
     return response.json();
   },
 };
+
+export const foodApi = {
+  /**
+   * Search food catalog case-insensitively by name, regional name, or category.
+   * Empty/whitespace queries return empty array [] immediately without calling backend.
+   */
+  async searchFoods(
+    query: string,
+    limit: number = 20,
+    token?: string
+  ): Promise<FoodSearchItem[]> {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      return [];
+    }
+
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const url = `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.FOODS_SEARCH}?q=${encodeURIComponent(trimmed)}&limit=${safeLimit}`;
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const response = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers,
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+
+  /**
+   * Get detailed nutrition profile and all calibrated portion options for a food by ID.
+   */
+  async getFoodDetail(
+    foodId: number | string,
+    token?: string
+  ): Promise<FoodDetailResponse> {
+    const endpoint = typeof API_CONFIG.ENDPOINTS.FOODS_DETAIL === 'function'
+      ? API_CONFIG.ENDPOINTS.FOODS_DETAIL(foodId)
+      : `/api/v1/foods/${foodId}`;
+    const url = `${API_CONFIG.BASE_URL}${endpoint}`;
+    const headers: Record<string, string> = {};
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const response = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers,
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+};
+
+export const diaryApi = {
+  /**
+   * Log a new verified meal entry for the authenticated user.
+   */
+  async createEntry(
+    token: string,
+    payload: MealEntryCreate
+  ): Promise<MealEntry> {
+    const url = `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.DIARY_ENTRIES}`;
+    const response = await fetchWithTimeout(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+
+  /**
+   * List diary entries for the authenticated user for a specific date (optional meal_type filter).
+   */
+  async getEntries(
+    token: string,
+    date?: string,
+    mealType?: MealType | string
+  ): Promise<MealEntry[]> {
+    const queryParts: string[] = [];
+    if (date) queryParts.push(`date=${encodeURIComponent(date)}`);
+    if (mealType) queryParts.push(`meal_type=${encodeURIComponent(mealType)}`);
+    const qs = queryParts.length > 0 ? `?${queryParts.join('&')}` : '';
+    const url = `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.DIARY_ENTRIES}${qs}`;
+
+    const response = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+
+  /**
+   * Get daily nutritional summary with target comparisons, canonical meal sections, and completeness.
+   */
+  async getSummary(
+    token: string,
+    date?: string
+  ): Promise<DailyDiarySummary> {
+    const qs = date ? `?date=${encodeURIComponent(date)}` : '';
+    const url = `${API_CONFIG.BASE_URL}${API_CONFIG.ENDPOINTS.DIARY_SUMMARY}${qs}`;
+
+    const response = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+
+  /**
+   * Update a meal entry's quantity, portion unit, meal type, or date.
+   * Recalculates nutrition snapshot if portion/quantity changed.
+   */
+  async updateEntry(
+    token: string,
+    entryId: number | string,
+    payload: MealEntryUpdate
+  ): Promise<MealEntry> {
+    const endpoint = typeof API_CONFIG.ENDPOINTS.DIARY_ENTRY === 'function'
+      ? API_CONFIG.ENDPOINTS.DIARY_ENTRY(entryId)
+      : `/api/v1/diary/entries/${entryId}`;
+    const url = `${API_CONFIG.BASE_URL}${endpoint}`;
+
+    const response = await fetchWithTimeout(url, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+
+  /**
+   * Delete a meal entry strictly scoped to the authenticated user.
+   */
+  async deleteEntry(
+    token: string,
+    entryId: number | string
+  ): Promise<DiaryDeleteResponse> {
+    const endpoint = typeof API_CONFIG.ENDPOINTS.DIARY_ENTRY === 'function'
+      ? API_CONFIG.ENDPOINTS.DIARY_ENTRY(entryId)
+      : `/api/v1/diary/entries/${entryId}`;
+    const url = `${API_CONFIG.BASE_URL}${endpoint}`;
+
+    const response = await fetchWithTimeout(url, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
+
+    if (!response.ok) {
+      const errorMsg = await extractErrorMessage(response);
+      throw new ApiError(errorMsg, response.status);
+    }
+
+    return response.json();
+  },
+};
+
 

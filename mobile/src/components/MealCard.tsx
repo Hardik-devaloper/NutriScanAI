@@ -21,12 +21,14 @@ export interface MealCardProps {
   meal: MealSectionData;
   onAddFood: (mealType: MealType) => void;
   onRemoveFood?: (mealType: MealType, foodId: string) => void;
+  onEditFood?: (mealType: MealType, food: FoodItem) => void;
 }
 
 export const MealCard: React.FC<MealCardProps> = ({
   meal,
   onAddFood,
   onRemoveFood,
+  onEditFood,
 }) => {
   const totalCalories = meal.items.reduce((sum, item) => sum + item.calories, 0);
   const totalProtein = meal.items.reduce((sum, item) => sum + item.protein, 0);
@@ -46,6 +48,8 @@ export const MealCard: React.FC<MealCardProps> = ({
     }
   };
 
+  const hasTarget = Boolean(meal.targetCalories && meal.targetCalories > 0);
+
   return (
     <Card elevation="subtle" bordered padding="lg" style={styles.cardContainer}>
       {/* Meal Header */}
@@ -61,7 +65,11 @@ export const MealCard: React.FC<MealCardProps> = ({
         <View style={styles.calorieBudgetArea}>
           <Text style={styles.calorieBudgetNumber}>
             {totalCalories}
-            <Text style={styles.calorieBudgetTarget}>/{meal.targetCalories} kcal</Text>
+            {hasTarget ? (
+              <Text style={styles.calorieBudgetTarget}>/{meal.targetCalories} kcal</Text>
+            ) : (
+              <Text style={styles.calorieBudgetTarget}> kcal</Text>
+            )}
           </Text>
         </View>
       </View>
@@ -94,20 +102,38 @@ export const MealCard: React.FC<MealCardProps> = ({
                 </View>
               </View>
 
-              {onRemoveFood && (
-                <Pressable
-                  onPress={() => onRemoveFood(meal.type, item.id)}
-                  style={({ pressed }) => [
-                    styles.removeButton,
-                    pressed && styles.removeButtonPressed,
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Remove ${item.name}`}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                >
-                  <Text style={styles.removeButtonText}>✕</Text>
-                </Pressable>
-              )}
+              <View style={styles.itemActionsRow}>
+                {onEditFood && (
+                  <Pressable
+                    onPress={() => onEditFood(meal.type, item)}
+                    style={({ pressed }) => [
+                      styles.actionButton,
+                      pressed && styles.actionButtonPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Edit ${item.name}`}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Text style={styles.editButtonText}>✎</Text>
+                  </Pressable>
+                )}
+
+                {onRemoveFood && (
+                  <Pressable
+                    onPress={() => onRemoveFood(meal.type, item.id)}
+                    style={({ pressed }) => [
+                      styles.actionButton,
+                      styles.removeButton,
+                      pressed && styles.removeButtonPressed,
+                    ]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${item.name}`}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Text style={styles.removeButtonText}>✕</Text>
+                  </Pressable>
+                )}
+              </View>
             </View>
           ))}
 
@@ -247,14 +273,30 @@ const styles = StyleSheet.create({
     color: colors.macros.fats.main,
     fontWeight: '600',
   },
-  removeButton: {
-    width: 36,
-    height: 36,
+  itemActionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginLeft: spacing.sm,
+  },
+  actionButton: {
+    width: 34,
+    height: 34,
     borderRadius: radii.full,
     backgroundColor: colors.background.subtle,
     alignItems: 'center',
     justifyContent: 'center',
-    marginLeft: spacing.sm,
+  },
+  actionButtonPressed: {
+    backgroundColor: colors.background.border,
+  },
+  editButtonText: {
+    fontSize: 14,
+    color: colors.primary.base,
+    fontWeight: '700',
+  },
+  removeButton: {
+    backgroundColor: colors.background.subtle,
   },
   removeButtonPressed: {
     backgroundColor: '#FEE2E2',

@@ -5,6 +5,22 @@ from app.schemas.auth import (
     UserRegisterRequest,
     UserResponse,
 )
+from app.schemas.diary import (
+    DailyCalorieSummary,
+    DailyDiarySummaryResponse,
+    DailyNutrientSummary,
+    MealEntryCreate,
+    MealEntryResponse,
+    MealEntryUpdate,
+    MealSectionSummary,
+    MealType,
+    MicronutrientSummaryItem,
+)
+from app.schemas.food import (
+    FoodDetailResponse,
+    FoodPortionResponse,
+    FoodSearchItem,
+)
 from app.schemas.profile import (
     ActivityLevel,
     DietaryPreference,
@@ -30,4 +46,17 @@ __all__ = [
     "ProfileUpdateRequest",
     "ProfileReplaceRequest",
     "ProfileResponse",
+    "FoodPortionResponse",
+    "FoodSearchItem",
+    "FoodDetailResponse",
+    "MealType",
+    "MealEntryCreate",
+    "MealEntryUpdate",
+    "MealEntryResponse",
+    "DailyNutrientSummary",
+    "DailyCalorieSummary",
+    "MicronutrientSummaryItem",
+    "MealSectionSummary",
+    "DailyDiarySummaryResponse",
 ]
+
