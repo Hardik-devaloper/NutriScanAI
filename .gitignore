@@ -20,3 +20,10 @@ node_modules/
 backups/
 assets/references/*.mp4
 
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+
