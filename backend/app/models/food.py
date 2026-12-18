@@ -1,7 +1,20 @@
 from datetime import date, datetime, timezone
 from typing import List, Optional
+import uuid
 
-from sqlalchemy import Boolean, CheckConstraint, Date, DateTime, Float, ForeignKey, Index, Integer, String
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -83,6 +96,13 @@ class Food(Base):
         String(20),
         nullable=False,
         default="100g",
+    )
+
+    created_by_user_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("users.id", ondelete="SET NULL"),
+        index=True,
+        nullable=True,
     )
 
     # Standardized nutrients per 100g (or 100ml)
@@ -309,12 +329,40 @@ class MealEntry(Base):
         nullable=False,
     )
 
+    client_id: Mapped[str] = mapped_column(
+        String(64),
+        default=lambda: str(uuid.uuid4()),
+        nullable=False,
+    )
+    entry_source: Mapped[str] = mapped_column(
+        String(32),
+        default="catalog",
+        nullable=False,
+    )
+    recipe_id: Mapped[Optional[int]] = mapped_column(
+        Integer,
+        ForeignKey("saved_recipes.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    extra_macros_json: Mapped[Optional[str]] = mapped_column(
+        Text,
+        nullable=True,
+    )
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime,
+        nullable=True,
+    )
+
     user: Mapped["User"] = relationship("User")  # type: ignore[name-defined]
     food: Mapped[Optional["Food"]] = relationship("Food")
     portion: Mapped[Optional["FoodPortion"]] = relationship("FoodPortion")
+    recipe: Mapped[Optional["SavedRecipe"]] = relationship("SavedRecipe")  # type: ignore[name-defined]
 
     __table_args__ = (
+        UniqueConstraint("user_id", "client_id", name="uq_meal_entries_user_client"),
         Index("ix_meal_entries_user_date", "user_id", "date"),
+        Index("ix_meal_entries_user_updated", "user_id", "updated_at"),
         CheckConstraint("portion_quantity > 0", name="check_meal_entries_portion_quantity_positive"),
         CheckConstraint("gram_weight_consumed > 0", name="check_meal_entries_gram_weight_positive"),
         CheckConstraint("calories >= 0", name="check_meal_entries_calories_non_negative"),

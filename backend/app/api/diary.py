@@ -1,6 +1,8 @@
 from datetime import date, datetime, timezone
 import datetime as dt
+import json
 from typing import Any, Dict, List, Optional
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -9,6 +11,7 @@ from app.api.dependencies import get_current_user
 from app.db.session import get_db
 from app.models.food import Food, MealEntry
 from app.models.profile import UserProfile
+from app.models.saved_recipe import SavedRecipe
 from app.models.user import User
 from app.schemas.diary import (
     DailyCalorieSummary,
@@ -16,13 +19,23 @@ from app.schemas.diary import (
     DailyNutrientSummary,
     MealEntryCreate,
     MealEntryResponse,
+    MealEntrySyncItem,
+    MealEntrySyncRequest,
     MealEntryUpdate,
     MealSectionSummary,
     MealType,
     MicronutrientSummaryItem,
 )
 from app.schemas.profile import estimate_daily_calories
+from app.schemas.sync import SyncBatchResponse, SyncPullResponse
 from app.services.nutrition_calculator import calculate_ingredient_nutrition
+from app.services.sync_engine import (
+    run_batch_sync,
+    run_incremental_pull,
+    to_aware_utc,
+    to_naive_utc,
+    utc_now_naive,
+)
 
 router = APIRouter(
     prefix="/api/v1/diary",
@@ -46,11 +59,173 @@ def _resolve_matched_portion_id(food: Food, unit_name: str) -> Optional[int]:
     return None
 
 
+def _decode_extra_macros(raw: Optional[str]) -> Optional[Dict[str, float]]:
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return {str(k): float(v) for k, v in parsed.items() if isinstance(v, (int, float))}
+    except Exception:
+        pass
+    return None
+
+
+def serialize_meal_entry(entry: MealEntry) -> MealEntryResponse:
+    return MealEntryResponse(
+        id=entry.id,
+        user_id=entry.user_id,
+        client_id=entry.client_id,
+        entry_source=entry.entry_source,
+        recipe_id=entry.recipe_id,
+        date=entry.date,
+        meal_type=entry.meal_type,
+        food_id=entry.food_id,
+        portion_id=entry.portion_id,
+        food_name=entry.food_name,
+        portion_unit=entry.portion_unit,
+        portion_quantity=entry.portion_quantity,
+        gram_weight_consumed=entry.gram_weight_consumed,
+        calories=entry.calories,
+        protein=entry.protein,
+        carbs=entry.carbs,
+        fat=entry.fat,
+        fiber=entry.fiber,
+        sugar=entry.sugar,
+        sodium_mg=entry.sodium_mg,
+        data_confidence=entry.data_confidence,
+        extra_macros=_decode_extra_macros(entry.extra_macros_json),
+        logged_at=to_aware_utc(entry.logged_at) or datetime.now(timezone.utc),
+        created_at=to_aware_utc(entry.created_at) or datetime.now(timezone.utc),
+        updated_at=to_aware_utc(entry.updated_at) or datetime.now(timezone.utc),
+        deleted_at=to_aware_utc(entry.deleted_at),
+    )
+
+
+def _compute_entry_fields(
+    *,
+    db: Session,
+    user_id: int,
+    entry_in: MealEntryCreate,
+) -> dict[str, Any]:
+    """Resolve authoritative nutrition and metadata across catalog, recipe, custom, and scanned foods."""
+    if entry_in.food_id is not None:
+        food = db.scalar(
+            select(Food)
+            .options(selectinload(Food.portions))
+            .where(Food.id == entry_in.food_id)
+        )
+        if food is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Catalog food with ID {entry_in.food_id} not found.",
+            )
+        try:
+            breakdown = calculate_ingredient_nutrition(
+                food=food,
+                quantity=entry_in.portion_quantity,
+                unit=entry_in.portion_unit,
+                preparation_state=entry_in.preparation_state,
+            )
+        except ValueError as err:
+            raise HTTPException(
+                status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
+                detail=str(err),
+            )
+        return {
+            "entry_source": "catalog",
+            "food_id": food.id,
+            "portion_id": _resolve_matched_portion_id(food, entry_in.portion_unit),
+            "recipe_id": None,
+            "food_name": food.name,
+            "gram_weight_consumed": breakdown.gram_weight,
+            "calories": breakdown.calories,
+            "protein": breakdown.protein,
+            "carbs": breakdown.carbs,
+            "fat": breakdown.fat,
+            "fiber": breakdown.fiber,
+            "sugar": breakdown.sugar,
+            "sodium_mg": breakdown.sodium_mg,
+            "data_confidence": food.data_confidence or "verified",
+        }
+
+    if entry_in.recipe_id is not None:
+        recipe = db.scalar(
+            select(SavedRecipe).where(
+                SavedRecipe.id == entry_in.recipe_id,
+                SavedRecipe.user_id == user_id,
+                SavedRecipe.deleted_at.is_(None),
+            )
+        )
+        if recipe is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Saved recipe with ID {entry_in.recipe_id} not found.",
+            )
+        nut: dict[str, Any] = {}
+        try:
+            nut = json.loads(recipe.nutrition_json or "{}")
+        except Exception:
+            nut = {}
+        per_serving = nut.get("per_serving") if isinstance(nut.get("per_serving"), dict) else nut
+        qty = entry_in.portion_quantity
+        cal = entry_in.calories if entry_in.calories is not None else float(per_serving.get("calories") or 0.0) * qty
+        pro = entry_in.protein if entry_in.protein is not None else float(per_serving.get("protein_g") or per_serving.get("protein") or 0.0) * qty
+        crb = entry_in.carbs if entry_in.carbs is not None else float(per_serving.get("carbs_g") or per_serving.get("carbs") or 0.0) * qty
+        fat = entry_in.fat if entry_in.fat is not None else float(per_serving.get("fat_g") or per_serving.get("fat") or 0.0) * qty
+        fib = entry_in.fiber if entry_in.fiber is not None else (
+            float(per_serving["fiber_g"]) * qty if per_serving.get("fiber_g") is not None else None
+        )
+        sug = entry_in.sugar if entry_in.sugar is not None else (
+            float(per_serving["sugar_g"]) * qty if per_serving.get("sugar_g") is not None else None
+        )
+        sod = entry_in.sodium_mg if entry_in.sodium_mg is not None else (
+            float(per_serving["sodium_mg"]) * qty if per_serving.get("sodium_mg") is not None else None
+        )
+        grams = entry_in.gram_weight_consumed or max(1.0, 250.0 * qty)
+        return {
+            "entry_source": "recipe",
+            "food_id": None,
+            "portion_id": None,
+            "recipe_id": recipe.id,
+            "food_name": (entry_in.food_name or recipe.title).strip(),
+            "gram_weight_consumed": round(grams, 2),
+            "calories": round(cal, 2),
+            "protein": round(pro, 2),
+            "carbs": round(crb, 2),
+            "fat": round(fat, 2),
+            "fiber": round(fib, 2) if fib is not None else None,
+            "sugar": round(sug, 2) if sug is not None else None,
+            "sodium_mg": round(sod, 2) if sod is not None else None,
+            "data_confidence": entry_in.data_confidence or "recipe_derived",
+        }
+
+    # Custom or scanned food entry
+    source = entry_in.entry_source if entry_in.entry_source in ("custom", "scanned") else "custom"
+    grams = entry_in.gram_weight_consumed or max(1.0, round(100.0 * entry_in.portion_quantity, 2))
+    return {
+        "entry_source": source,
+        "food_id": None,
+        "portion_id": None,
+        "recipe_id": None,
+        "food_name": (entry_in.food_name or "Custom Food").strip(),
+        "gram_weight_consumed": grams,
+        "calories": round(entry_in.calories or 0.0, 2),
+        "protein": round(entry_in.protein or 0.0, 2),
+        "carbs": round(entry_in.carbs or 0.0, 2),
+        "fat": round(entry_in.fat or 0.0, 2),
+        "fiber": entry_in.fiber,
+        "sugar": entry_in.sugar,
+        "sodium_mg": entry_in.sodium_mg,
+        "data_confidence": entry_in.data_confidence or ("scanned" if source == "scanned" else "user_provided"),
+    }
+
+
 @router.post(
     "/entries",
     response_model=MealEntryResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Log a verified meal entry for the authenticated user",
+    summary="Log a verified, custom, scanned, or recipe meal entry for the authenticated user",
 )
 def create_diary_entry(
     entry_in: MealEntryCreate,
@@ -59,68 +234,58 @@ def create_diary_entry(
 ) -> MealEntryResponse:
     """
     Log a meal entry in the authenticated user's diary.
-    - Validates food against catalog.
-    - Calculates exact portion weight and nutrients using verified catalog calibration.
-    - Preserves nullable micronutrients (fiber, sugar, sodium). Never fabricates values.
+    - Supports catalog foods, user-owned saved recipes, scanned foods, and custom foods.
+    - Enforces idempotency when client_id is provided.
     - Strictly associates with current_user.id.
     """
-    food = db.scalar(
-        select(Food)
-        .options(selectinload(Food.portions))
-        .where(Food.id == entry_in.food_id)
+    cid = (entry_in.client_id or str(uuid.uuid4())).strip()
+    existing = db.scalar(
+        select(MealEntry).where(
+            MealEntry.user_id == current_user.id,
+            MealEntry.client_id == cid,
+        )
     )
+    if existing is not None:
+        return serialize_meal_entry(existing)
 
-    if food is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Catalog food with ID {entry_in.food_id} not found.",
-        )
-
-    try:
-        breakdown = calculate_ingredient_nutrition(
-            food=food,
-            quantity=entry_in.portion_quantity,
-            unit=entry_in.portion_unit,
-            preparation_state=entry_in.preparation_state,
-        )
-    except ValueError as err:
-        raise HTTPException(
-            status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
-            detail=str(err),
-        )
-
-    portion_id = _resolve_matched_portion_id(food, entry_in.portion_unit)
+    resolved = _compute_entry_fields(db=db, user_id=current_user.id, entry_in=entry_in)
     entry_date = entry_in.date or datetime.now(timezone.utc).date()
-    now = datetime.now(timezone.utc)
+    now_naive = utc_now_naive()
+    logged_naive = to_naive_utc(entry_in.logged_at) or now_naive
 
     meal_entry = MealEntry(
         user_id=current_user.id,
+        client_id=cid,
+        entry_source=resolved["entry_source"],
+        recipe_id=resolved["recipe_id"],
         date=entry_date,
         meal_type=entry_in.meal_type.value,
-        food_id=food.id,
-        portion_id=portion_id,
-        food_name=food.name,
+        food_id=resolved["food_id"],
+        portion_id=resolved["portion_id"],
+        food_name=resolved["food_name"],
         portion_unit=entry_in.portion_unit,
         portion_quantity=entry_in.portion_quantity,
-        gram_weight_consumed=breakdown.gram_weight,
-        calories=breakdown.calories,
-        protein=breakdown.protein,
-        carbs=breakdown.carbs,
-        fat=breakdown.fat,
-        fiber=breakdown.fiber,
-        sugar=breakdown.sugar,
-        sodium_mg=breakdown.sodium_mg,
-        data_confidence=food.data_confidence or "verified",
-        logged_at=now,
-        created_at=now,
-        updated_at=now,
+        gram_weight_consumed=resolved["gram_weight_consumed"],
+        calories=resolved["calories"],
+        protein=resolved["protein"],
+        carbs=resolved["carbs"],
+        fat=resolved["fat"],
+        fiber=resolved["fiber"],
+        sugar=resolved["sugar"],
+        sodium_mg=resolved["sodium_mg"],
+        data_confidence=resolved["data_confidence"],
+        extra_macros_json=json.dumps(entry_in.extra_macros) if entry_in.extra_macros is not None else None,
+        logged_at=logged_naive,
+        created_at=now_naive,
+        updated_at=now_naive,
+        deleted_at=None,
     )
 
     db.add(meal_entry)
     db.commit()
     db.refresh(meal_entry)
 
-    return meal_entry
+    return serialize_meal_entry(meal_entry)
 
 
 @router.get(
@@ -131,12 +296,12 @@ def create_diary_entry(
 )
 def get_diary_entries(
     date: Optional[date] = Query(None, description="Target date (defaults to today UTC)"),
-    meal_type: Optional[MealType] = Query(None, description="Optional meal type filter"),
+    meal_type: Optional[str] = Query(None, description="Optional meal type filter"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> List[MealEntryResponse]:
     """
-    Retrieve meal entries for the authenticated user on a given date.
+    Retrieve active meal entries for the authenticated user on a given date.
     Strictly isolated: users can never read another user's diary entries.
     """
     target_date = date if isinstance(date, (dt.date, datetime)) else datetime.now(timezone.utc).date()
@@ -148,15 +313,172 @@ def get_diary_entries(
         .where(
             MealEntry.user_id == current_user.id,
             MealEntry.date == target_date,
+            MealEntry.deleted_at.is_(None),
         )
     )
 
-    resolved_meal_type = meal_type.value if isinstance(meal_type, MealType) else (meal_type if isinstance(meal_type, str) else None)
+    resolved_meal_type = (
+        meal_type.value
+        if isinstance(meal_type, MealType)
+        else (meal_type.strip().lower() if isinstance(meal_type, str) else None)
+    )
+    if resolved_meal_type == "snacks":
+        resolved_meal_type = "snack"
     if resolved_meal_type is not None:
+        if resolved_meal_type not in CANONICAL_MEAL_TYPES:
+            raise HTTPException(
+                status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
+                detail=f"Unsupported meal_type '{resolved_meal_type}'.",
+            )
         stmt = stmt.where(MealEntry.meal_type == resolved_meal_type)
 
     stmt = stmt.order_by(MealEntry.logged_at.asc(), MealEntry.id.asc())
-    return db.scalars(stmt).all()
+    return [serialize_meal_entry(r) for r in db.scalars(stmt).all()]
+
+
+@router.get(
+    "/history",
+    response_model=List[MealEntryResponse],
+    status_code=status.HTTP_200_OK,
+    summary="List paginated historical diary entries across date ranges",
+)
+def get_diary_history(
+    start_date: Optional[date] = Query(None),
+    end_date: Optional[date] = Query(None),
+    meal_type: Optional[str] = Query(None),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> List[MealEntryResponse]:
+    stmt = select(MealEntry).where(
+        MealEntry.user_id == current_user.id,
+        MealEntry.deleted_at.is_(None),
+    )
+    if start_date:
+        stmt = stmt.where(MealEntry.date >= start_date)
+    if end_date:
+        stmt = stmt.where(MealEntry.date <= end_date)
+    if meal_type:
+        norm = meal_type.strip().lower()
+        if norm == "snacks":
+            norm = "snack"
+        stmt = stmt.where(MealEntry.meal_type == norm)
+    stmt = stmt.order_by(MealEntry.date.desc(), MealEntry.logged_at.desc(), MealEntry.id.desc()).offset(offset).limit(limit)
+    return [serialize_meal_entry(r) for r in db.scalars(stmt).all()]
+
+
+@router.post(
+    "/sync",
+    response_model=SyncBatchResponse[MealEntryResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Idempotent offline batch synchronization for food diary entries",
+)
+def sync_diary_entries(
+    payload: MealEntrySyncRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SyncBatchResponse[MealEntryResponse]:
+    def _create(item: MealEntrySyncItem, upd: datetime, del_at: Optional[datetime]) -> MealEntry:
+        resolved = _compute_entry_fields(db=db, user_id=current_user.id, entry_in=item)
+        entry_date = item.date or upd.date()
+        return MealEntry(
+            user_id=current_user.id,
+            client_id=item.client_id.strip(),
+            entry_source=resolved["entry_source"],
+            recipe_id=resolved["recipe_id"],
+            date=entry_date,
+            meal_type=item.meal_type.value,
+            food_id=resolved["food_id"],
+            portion_id=resolved["portion_id"],
+            food_name=resolved["food_name"],
+            portion_unit=item.portion_unit,
+            portion_quantity=item.portion_quantity,
+            gram_weight_consumed=resolved["gram_weight_consumed"],
+            calories=resolved["calories"],
+            protein=resolved["protein"],
+            carbs=resolved["carbs"],
+            fat=resolved["fat"],
+            fiber=resolved["fiber"],
+            sugar=resolved["sugar"],
+            sodium_mg=resolved["sodium_mg"],
+            data_confidence=resolved["data_confidence"],
+            extra_macros_json=json.dumps(item.extra_macros) if item.extra_macros is not None else None,
+            logged_at=to_naive_utc(item.logged_at) or upd,
+            created_at=upd,
+            updated_at=upd,
+            deleted_at=del_at,
+        )
+
+    def _update(
+        row: MealEntry,
+        item: MealEntrySyncItem,
+        upd: datetime,
+        del_at: Optional[datetime],
+    ) -> None:
+        if del_at is None or item.food_id is not None or item.food_name is not None:
+            resolved = _compute_entry_fields(db=db, user_id=current_user.id, entry_in=item)
+            row.entry_source = resolved["entry_source"]
+            row.recipe_id = resolved["recipe_id"]
+            row.food_id = resolved["food_id"]
+            row.portion_id = resolved["portion_id"]
+            row.food_name = resolved["food_name"]
+            row.portion_unit = item.portion_unit
+            row.portion_quantity = item.portion_quantity
+            row.gram_weight_consumed = resolved["gram_weight_consumed"]
+            row.calories = resolved["calories"]
+            row.protein = resolved["protein"]
+            row.carbs = resolved["carbs"]
+            row.fat = resolved["fat"]
+            row.fiber = resolved["fiber"]
+            row.sugar = resolved["sugar"]
+            row.sodium_mg = resolved["sodium_mg"]
+            row.data_confidence = resolved["data_confidence"]
+            if item.extra_macros is not None:
+                row.extra_macros_json = json.dumps(item.extra_macros)
+        row.meal_type = item.meal_type.value
+        if item.date is not None:
+            row.date = item.date
+        if item.logged_at is not None:
+            row.logged_at = to_naive_utc(item.logged_at) or row.logged_at
+        row.updated_at = upd
+        row.deleted_at = del_at
+
+    return run_batch_sync(
+        db=db,
+        model=MealEntry,
+        user_id=current_user.id,
+        items=payload.items,
+        create_fn=_create,
+        update_fn=_update,
+        serialize_fn=serialize_meal_entry,
+    )
+
+
+@router.get(
+    "/changes",
+    response_model=SyncPullResponse[MealEntryResponse],
+    status_code=status.HTTP_200_OK,
+    summary="Pull incremental food diary changes including tombstones",
+)
+def pull_diary_changes(
+    since: Optional[datetime] = Query(None),
+    include_deleted: bool = True,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SyncPullResponse[MealEntryResponse]:
+    return run_incremental_pull(
+        db=db,
+        model=MealEntry,
+        user_id=current_user.id,
+        serialize_fn=serialize_meal_entry,
+        since=since,
+        include_deleted=include_deleted,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get(
@@ -187,6 +509,7 @@ def get_daily_summary(
         .where(
             MealEntry.user_id == current_user.id,
             MealEntry.date == target_date,
+            MealEntry.deleted_at.is_(None),
         )
         .order_by(MealEntry.logged_at.asc(), MealEntry.id.asc())
     ).all()
@@ -309,6 +632,7 @@ def update_diary_entry(
         .where(
             MealEntry.id == entry_id,
             MealEntry.user_id == current_user.id,
+            MealEntry.deleted_at.is_(None),
         )
     )
 
@@ -318,63 +642,90 @@ def update_diary_entry(
             detail=f"Meal entry with ID {entry_id} not found.",
         )
 
-    # Check if quantity, portion unit, or preparation state changed
-    quantity_changed = (
-        update_in.portion_quantity is not None
-        and update_in.portion_quantity != entry.portion_quantity
-    )
-    unit_changed = (
-        update_in.portion_unit is not None
-        and update_in.portion_unit != entry.portion_unit
-    )
-    prep_changed = update_in.preparation_state is not None
-
-    if quantity_changed or unit_changed or prep_changed:
-        if entry.food_id is None:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot recalculate portion for an unlinked food record.",
-            )
-
-        food = db.scalar(
-            select(Food)
-            .options(selectinload(Food.portions))
-            .where(Food.id == entry.food_id)
+    if entry.food_id is None:
+        if update_in.food_name is not None:
+            entry.food_name = update_in.food_name.strip()
+        if update_in.portion_unit is not None:
+            entry.portion_unit = update_in.portion_unit
+        if update_in.portion_quantity is not None:
+            entry.portion_quantity = update_in.portion_quantity
+        if update_in.gram_weight_consumed is not None:
+            entry.gram_weight_consumed = update_in.gram_weight_consumed
+        if update_in.calories is not None:
+            entry.calories = update_in.calories
+        if update_in.protein is not None:
+            entry.protein = update_in.protein
+        if update_in.carbs is not None:
+            entry.carbs = update_in.carbs
+        if update_in.fat is not None:
+            entry.fat = update_in.fat
+        if update_in.fiber is not None:
+            entry.fiber = update_in.fiber
+        if update_in.sugar is not None:
+            entry.sugar = update_in.sugar
+        if update_in.sodium_mg is not None:
+            entry.sodium_mg = update_in.sodium_mg
+        if update_in.extra_macros is not None:
+            entry.extra_macros_json = json.dumps(update_in.extra_macros)
+    else:
+        quantity_changed = (
+            update_in.portion_quantity is not None
+            and update_in.portion_quantity != entry.portion_quantity
         )
-        if food is None:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Associated catalog food record no longer exists.",
-            )
+        unit_changed = (
+            update_in.portion_unit is not None
+            and update_in.portion_unit != entry.portion_unit
+        )
+        prep_changed = update_in.preparation_state is not None
 
-        new_quantity = update_in.portion_quantity if update_in.portion_quantity is not None else entry.portion_quantity
-        new_unit = update_in.portion_unit if update_in.portion_unit is not None else entry.portion_unit
-        new_prep = update_in.preparation_state or "raw"
-
-        try:
-            breakdown = calculate_ingredient_nutrition(
-                food=food,
-                quantity=new_quantity,
-                unit=new_unit,
-                preparation_state=new_prep,
+        if quantity_changed or unit_changed or prep_changed:
+            food = db.scalar(
+                select(Food)
+                .options(selectinload(Food.portions))
+                .where(Food.id == entry.food_id)
             )
-        except ValueError as err:
-            raise HTTPException(
-                status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
-                detail=str(err),
-            )
+            if food is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Associated catalog food record no longer exists.",
+                )
 
-        entry.portion_quantity = new_quantity
-        entry.portion_unit = new_unit
-        entry.portion_id = _resolve_matched_portion_id(food, new_unit)
-        entry.gram_weight_consumed = breakdown.gram_weight
-        entry.calories = breakdown.calories
-        entry.protein = breakdown.protein
-        entry.carbs = breakdown.carbs
-        entry.fat = breakdown.fat
-        entry.fiber = breakdown.fiber
-        entry.sugar = breakdown.sugar
-        entry.sodium_mg = breakdown.sodium_mg
+            new_quantity = (
+                update_in.portion_quantity
+                if update_in.portion_quantity is not None
+                else entry.portion_quantity
+            )
+            new_unit = (
+                update_in.portion_unit
+                if update_in.portion_unit is not None
+                else entry.portion_unit
+            )
+            new_prep = update_in.preparation_state or "raw"
+
+            try:
+                breakdown = calculate_ingredient_nutrition(
+                    food=food,
+                    quantity=new_quantity,
+                    unit=new_unit,
+                    preparation_state=new_prep,
+                )
+            except ValueError as err:
+                raise HTTPException(
+                    status_code=getattr(status, "HTTP_422_UNPROCESSABLE_CONTENT", 422),
+                    detail=str(err),
+                )
+
+            entry.portion_quantity = new_quantity
+            entry.portion_unit = new_unit
+            entry.portion_id = _resolve_matched_portion_id(food, new_unit)
+            entry.gram_weight_consumed = breakdown.gram_weight
+            entry.calories = breakdown.calories
+            entry.protein = breakdown.protein
+            entry.carbs = breakdown.carbs
+            entry.fat = breakdown.fat
+            entry.fiber = breakdown.fiber
+            entry.sugar = breakdown.sugar
+            entry.sodium_mg = breakdown.sodium_mg
 
     if update_in.meal_type is not None:
         entry.meal_type = update_in.meal_type.value
@@ -382,11 +733,11 @@ def update_diary_entry(
     if update_in.date is not None:
         entry.date = update_in.date
 
-    entry.updated_at = datetime.now(timezone.utc)
+    entry.updated_at = utc_now_naive()
     db.commit()
     db.refresh(entry)
 
-    return entry
+    return serialize_meal_entry(entry)
 
 
 @router.delete(
@@ -400,14 +751,15 @@ def delete_diary_entry(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     """
-    Delete a meal entry strictly scoped to the authenticated user.
-    Returns 404 if the entry does not exist or belongs to another user.
+    Soft-delete a meal entry strictly scoped to the authenticated user using a tombstone.
+    Returns 404 if the entry does not exist, is already deleted, or belongs to another user.
     """
     entry = db.scalar(
         select(MealEntry)
         .where(
             MealEntry.id == entry_id,
             MealEntry.user_id == current_user.id,
+            MealEntry.deleted_at.is_(None),
         )
     )
 
@@ -417,10 +769,13 @@ def delete_diary_entry(
             detail=f"Meal entry with ID {entry_id} not found.",
         )
 
-    db.delete(entry)
+    now_naive = utc_now_naive()
+    entry.deleted_at = now_naive
+    entry.updated_at = now_naive
     db.commit()
 
     return {
         "success": True,
         "message": f"Meal entry with ID {entry_id} deleted successfully.",
+        "client_id": entry.client_id,
     }

@@ -1,4 +1,9 @@
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import secrets
+from typing import Optional
+import uuid
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -12,6 +17,13 @@ password_hasher = PasswordHasher()
 # Precomputed dummy hash with identical Argon2 parameters to mitigate email enumeration timing
 # without computing a new hash on every invalid login attempt.
 DUMMY_PASSWORD_HASH = password_hasher.hash("dummy-nonexistent-password-for-timing-mitigation")
+
+
+def ensure_utc(dt: datetime) -> datetime:
+    """Normalize naive datetimes (e.g. from SQLite) to timezone-aware UTC."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 def normalize_email(email: str) -> str:
@@ -44,21 +56,43 @@ def verify_password_or_dummy(password: str, password_hash: str | None) -> bool:
     return verify_password(password, password_hash)
 
 
+def generate_opaque_token(nbytes: int = 48) -> str:
+    """Generate a cryptographically random URL-safe opaque token."""
+    return secrets.token_urlsafe(nbytes)
+
+
+def hash_opaque_token(token: str) -> str:
+    """Compute a deterministic SHA-256 hex digest for storing high-entropy opaque tokens."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def constant_time_equals(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
 def create_access_token(
     subject: str,
     expires_minutes: int | None = None,
+    session_id: Optional[str] = None,
+    token_version: Optional[int] = None,
 ) -> str:
     if expires_minutes is None:
         expires_minutes = settings.access_token_expire_minutes
 
-    expire = datetime.now(timezone.utc) + timedelta(
-        minutes=expires_minutes
-    )
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=expires_minutes)
 
-    payload = {
+    payload: dict = {
         "sub": subject,
         "exp": expire,
+        "iat": now,
+        "jti": uuid.uuid4().hex,
+        "type": "access",
     }
+    if session_id is not None:
+        payload["sid"] = session_id
+    if token_version is not None:
+        payload["tv"] = token_version
 
     return jwt.encode(
         payload,

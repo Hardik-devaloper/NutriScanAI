@@ -211,25 +211,78 @@ def convert_portion_to_grams(
             "Raw and cooked states have different hydration/yield dynamics."
         )
 
-    # 1. Direct gram measurements
-    if norm_unit in {"g", "gram", "grams"}:
-        return round(quantity * 1.0, 3)
+    # Standard culinary unit aliases (abbreviations, plurals)
+    unit_aliases = {
+        "kg": "kg",
+        "kilogram": "kg",
+        "kilograms": "kg",
+        "kgs": "kg",
+        "g": "g",
+        "gm": "g",
+        "gms": "g",
+        "gram": "g",
+        "grams": "g",
+        "ml": "ml",
+        "millilitre": "ml",
+        "millilitres": "ml",
+        "milliliter": "ml",
+        "milliliters": "ml",
+        "l": "l",
+        "liter": "l",
+        "liters": "l",
+        "litre": "l",
+        "litres": "l",
+        "tbsp": "tablespoon",
+        "tbsps": "tablespoon",
+        "tbs": "tablespoon",
+        "tablespoon": "tablespoon",
+        "tablespoons": "tablespoon",
+        "tsp": "teaspoon",
+        "tsps": "teaspoon",
+        "teaspoon": "teaspoon",
+        "teaspoons": "teaspoon",
+        "cups": "cup",
+        "katoris": "katori",
+        "cloves": "clove",
+        "bunches": "bunch",
+        "slices": "slice",
+        "glasses": "glass",
+        "plates": "plate",
+        "rotis": "roti",
+        "parathas": "paratha",
+        "chillas": "chilla",
+        "dosas": "dosa",
+        "idlis": "idli",
+        "bowls": "bowl",
+        "fillets": "fillet",
+        "servings": "serving",
+        "handfuls": "handful",
+    }
+    norm_unit = unit_aliases.get(norm_unit, norm_unit)
 
-    # 2. Millilitre measurements with density check
-    if norm_unit in {"ml", "millilitre", "millilitres", "milliliter", "milliliters"}:
+    # 1. Direct mass measurements (g, kg)
+    if norm_unit == "g":
+        return round(quantity * 1.0, 3)
+    if norm_unit == "kg":
+        return round(quantity * 1000.0, 3)
+
+    # 2. Fluid volume measurements with documented density check (ml, l)
+    if norm_unit in {"ml", "l"}:
         density = lookup_density(ingredient_name)
         if density is None:
             raise ValueError(
                 f"Cannot convert '{quantity} {unit}' for '{ingredient_name}' to grams: "
                 "no documented density available. Millilitres cannot be assumed to equal grams without verified density."
             )
-        return round(quantity * density, 3)
+        vol_ml = quantity * 1000.0 if norm_unit == "l" else quantity
+        return round(vol_ml * density, 3)
 
     # 3. Catalog portion matching
     if portions:
         # 3a. Direct exact unit name match
         for p in portions:
-            if norm_unit == p.unit_name.lower().strip():
+            p_unit_norm = unit_aliases.get(p.unit_name.lower().strip(), p.unit_name.lower().strip())
+            if norm_unit == p_unit_norm or norm_unit == p.unit_name.lower().strip():
                 return round(quantity * p.gram_weight, 3)
 
         # 3b. Generic whole/piece unit normalization
@@ -238,11 +291,25 @@ def convert_portion_to_grams(
             if whole_portion is not None:
                 return round(quantity * whole_portion.gram_weight, 3)
 
-        # 3c. Substring or token matching for qualified units (e.g. 'cup' matching 'cup fresh')
+        # 3c. Substring or token matching for qualified units (e.g. 'cup' matching 'cup fresh', 'tablespoon' matching 'tablespoon chopped')
         for p in portions:
             p_unit = p.unit_name.lower().strip()
             if norm_unit not in GENERIC_PIECE_UNITS and (norm_unit in p_unit or p_unit in norm_unit):
                 return round(quantity * p.gram_weight, 3)
+
+    # 4. Documented liquid volume spoon/cup/katori conversions ONLY when density is verified
+    # (Never assumes arbitrary density for solids or unverified liquids)
+    liquid_volume_ml = {
+        "teaspoon": 5.0,
+        "tablespoon": 15.0,
+        "cup": 240.0,
+        "katori": 150.0,
+        "glass": 250.0,
+    }
+    if norm_unit in liquid_volume_ml:
+        density = lookup_density(ingredient_name)
+        if density is not None:
+            return round(quantity * liquid_volume_ml[norm_unit] * density, 3)
 
     # If portion matching failed
     raise ValueError(
@@ -366,49 +433,57 @@ def calculate_recipe_nutrition(
     known_calories = [ing.calories for ing in ingredients if ing.calories is not None]
     missing_calories = [ing.name for ing in ingredients if ing.calories is None]
     calories_is_complete = (len(missing_calories) == 0)
+    cal_sub = round(sum(known_calories), 2)
     calories_completeness = NutrientCompleteness(
-        known_subtotal=round(sum(known_calories), 2),
+        known_subtotal=cal_sub,
         is_complete=calories_is_complete,
         missing_count=len(missing_calories),
         missing_ingredient_names=missing_calories,
+        per_serving_known_subtotal=round(cal_sub / servings, 2),
     )
-    total_calories = calories_completeness.known_subtotal if calories_is_complete else None
+    total_calories = cal_sub if calories_is_complete else None
 
     # Protein
     known_protein = [ing.protein for ing in ingredients if ing.protein is not None]
     missing_protein = [ing.name for ing in ingredients if ing.protein is None]
     protein_is_complete = (len(missing_protein) == 0)
+    pro_sub = round(sum(known_protein), 2)
     protein_completeness = NutrientCompleteness(
-        known_subtotal=round(sum(known_protein), 2),
+        known_subtotal=pro_sub,
         is_complete=protein_is_complete,
         missing_count=len(missing_protein),
         missing_ingredient_names=missing_protein,
+        per_serving_known_subtotal=round(pro_sub / servings, 2),
     )
-    total_protein = protein_completeness.known_subtotal if protein_is_complete else None
+    total_protein = pro_sub if protein_is_complete else None
 
     # Carbs
     known_carbs = [ing.carbs for ing in ingredients if ing.carbs is not None]
     missing_carbs = [ing.name for ing in ingredients if ing.carbs is None]
     carbs_is_complete = (len(missing_carbs) == 0)
+    carb_sub = round(sum(known_carbs), 2)
     carbs_completeness = NutrientCompleteness(
-        known_subtotal=round(sum(known_carbs), 2),
+        known_subtotal=carb_sub,
         is_complete=carbs_is_complete,
         missing_count=len(missing_carbs),
         missing_ingredient_names=missing_carbs,
+        per_serving_known_subtotal=round(carb_sub / servings, 2),
     )
-    total_carbs = carbs_completeness.known_subtotal if carbs_is_complete else None
+    total_carbs = carb_sub if carbs_is_complete else None
 
     # Fat
     known_fat = [ing.fat for ing in ingredients if ing.fat is not None]
     missing_fat = [ing.name for ing in ingredients if ing.fat is None]
     fat_is_complete = (len(missing_fat) == 0)
+    fat_sub = round(sum(known_fat), 2)
     fat_completeness = NutrientCompleteness(
-        known_subtotal=round(sum(known_fat), 2),
+        known_subtotal=fat_sub,
         is_complete=fat_is_complete,
         missing_count=len(missing_fat),
         missing_ingredient_names=missing_fat,
+        per_serving_known_subtotal=round(fat_sub / servings, 2),
     )
-    total_fat = fat_completeness.known_subtotal if fat_is_complete else None
+    total_fat = fat_sub if fat_is_complete else None
 
     # Optional micronutrients aggregation with strict NULL preservation
     # Fiber
@@ -471,6 +546,24 @@ def calculate_recipe_nutrition(
     per_serving_sugar = round(total_sugar / servings, 2) if total_sugar is not None else None
     per_serving_sodium_mg = round(total_sodium_mg / servings, 2) if total_sodium_mg is not None else None
 
+    verified_count = sum(1 for ing in ingredients if ing.calories is not None and ing.food_id is not None)
+    unresolved_count = sum(1 for ing in ingredients if ing.calories is None or ing.gram_weight is None)
+    has_known_calories = len(known_calories) > 0
+    has_known_protein = len(known_protein) > 0
+    has_known_carbs = len(known_carbs) > 0
+    has_known_fat = len(known_fat) > 0
+    is_partial = (not calories_is_complete) and has_known_calories
+
+    partial_calories = cal_sub if has_known_calories else None
+    partial_protein = pro_sub if has_known_protein else None
+    partial_carbs = carb_sub if has_known_carbs else None
+    partial_fat = fat_sub if has_known_fat else None
+
+    partial_per_serving_calories = round(partial_calories / servings, 2) if partial_calories is not None else None
+    partial_per_serving_protein = round(partial_protein / servings, 2) if partial_protein is not None else None
+    partial_per_serving_carbs = round(partial_carbs / servings, 2) if partial_carbs is not None else None
+    partial_per_serving_fat = round(partial_fat / servings, 2) if partial_fat is not None else None
+
     notes: List[str] = []
     uncalibrated = [ing.name for ing in ingredients if ing.gram_weight is None]
     if uncalibrated:
@@ -515,6 +608,17 @@ def calculate_recipe_nutrition(
         per_serving_fiber=per_serving_fiber,
         per_serving_sugar=per_serving_sugar,
         per_serving_sodium_mg=per_serving_sodium_mg,
+        is_partial=is_partial,
+        verified_ingredient_count=verified_count,
+        unresolved_ingredient_count=unresolved_count,
+        partial_calories=partial_calories,
+        partial_protein=partial_protein,
+        partial_carbs=partial_carbs,
+        partial_fat=partial_fat,
+        partial_per_serving_calories=partial_per_serving_calories,
+        partial_per_serving_protein=partial_per_serving_protein,
+        partial_per_serving_carbs=partial_per_serving_carbs,
+        partial_per_serving_fat=partial_per_serving_fat,
         ingredients=ingredients,
         notes=notes,
     )

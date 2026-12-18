@@ -41,6 +41,10 @@ class NutrientCompleteness(BaseModel):
         default_factory=list,
         description="Names of ingredients where this nutrient is unknown."
     )
+    per_serving_known_subtotal: float = Field(
+        default=0.0,
+        description="Per-serving subtotal from ingredients with verified/known values for this nutrient."
+    )
 
 
 class IngredientQuantityInput(BaseModel):
@@ -122,6 +126,19 @@ class RecipeNutritionSummary(BaseModel):
     per_serving_fiber: Optional[float] = None
     per_serving_sugar: Optional[float] = None
     per_serving_sodium_mg: Optional[float] = None
+
+    # Partial estimate transparency when some (but not all) ingredients lack catalog data
+    is_partial: bool = False
+    verified_ingredient_count: int = 0
+    unresolved_ingredient_count: int = 0
+    partial_calories: Optional[float] = None
+    partial_protein: Optional[float] = None
+    partial_carbs: Optional[float] = None
+    partial_fat: Optional[float] = None
+    partial_per_serving_calories: Optional[float] = None
+    partial_per_serving_protein: Optional[float] = None
+    partial_per_serving_carbs: Optional[float] = None
+    partial_per_serving_fat: Optional[float] = None
 
     ingredients: List[IngredientNutrientBreakdown] = Field(default_factory=list)
     notes: List[str] = Field(default_factory=list)

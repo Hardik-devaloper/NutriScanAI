@@ -82,6 +82,8 @@ class GeneratedRecipeRaw(BaseModel):
     instructions: List[str] = Field(..., min_length=1)
     pantry_staples_used: List[str] = Field(default_factory=list)
     missing_ingredients: List[str] = Field(default_factory=list)
+    nutrition_explanation: Optional[str] = None
+    estimated_cost_inr: Optional[str] = None
 
 
 class RecipeIngredientItem(BaseModel):
@@ -128,6 +130,14 @@ class RecipeGenerationResponse(BaseModel):
     )
     nutrition: RecipeNutritionSummary
     safety: SafetyEvaluationResult
+    nutrition_explanation: Optional[str] = Field(
+        default=None,
+        description="Short plain-language explanation of how this recipe aligns with the user's goal and macros."
+    )
+    estimated_cost_inr: Optional[str] = Field(
+        default=None,
+        description="Approximate estimated ingredient cost tier/range in INR (marked as an estimate)."
+    )
     ai_metadata: Dict[str, Any] = Field(
         ...,
         description="Generation metadata including model name, latency (ms), and provider."

@@ -45,7 +45,9 @@ class InMemoryRateLimiter:
         """
         direct_ip = request.client.host if request.client else "unknown"
 
-        if settings.behind_trusted_proxy and direct_ip in settings.trusted_proxies:
+        if settings.behind_trusted_proxy and (
+            "*" in settings.trusted_proxies or direct_ip in settings.trusted_proxies
+        ):
             forwarded_for = request.headers.get("x-forwarded-for")
             if forwarded_for:
                 # First address in X-Forwarded-For is the originating client
@@ -84,6 +86,13 @@ class InMemoryRateLimiter:
 
             valid_timestamps.append(now)
             self._records[key] = valid_timestamps
+            if len(self._records) > 2048:
+                stale_keys = [
+                    k for k, ts_list in self._records.items()
+                    if not ts_list or ts_list[-1] <= cutoff
+                ]
+                for k in stale_keys:
+                    del self._records[k]
             return True, 0
 
     def reset(self) -> None:

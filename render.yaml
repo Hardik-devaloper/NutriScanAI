@@ -1,0 +1,40 @@
+services:
+  - type: web
+    name: nutriscan-ai-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health/ready
+    # NOTE: Render's preDeployCommand requires a paid plan (Starter or higher).
+    # On Starter+, uncomment preDeployCommand below; on Free tier, run migrations
+    # as a separate step (`alembic upgrade head` with ALEMBIC_DATABASE_URL on port 5432).
+    # preDeployCommand: alembic upgrade head
+    autoDeployTrigger: commit
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: BEHIND_TRUSTED_PROXY
+        value: "true"
+      - key: TRUSTED_PROXIES
+        value: '["*"]'
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_MODEL_NAME
+        value: gemini-3.1-flash-lite
+      - key: DB_SSL_REQUIRE
+        value: "true"
+      - key: DB_DISABLE_PREPARED_STATEMENTS
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: ALEMBIC_DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: '[]'

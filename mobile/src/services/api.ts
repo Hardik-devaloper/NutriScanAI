@@ -68,14 +68,18 @@ async function fetchWithTimeout(
     });
     return response;
   } catch (error: any) {
+    if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      console.warn(`[NutriScan API Diagnostic] Network request failed for: ${url} | Error: ${error?.message || error}`);
+    }
     if (error.name === 'AbortError') {
       throw new ApiError(
         'Request timed out. Please check your network connection.',
         408
       );
     }
+    const devContext = (typeof __DEV__ !== 'undefined' && __DEV__) ? ` (target: ${url})` : '';
     throw new ApiError(
-      'Unable to connect to NutriScan server. Please ensure the backend is running.',
+      `Unable to connect to NutriScan server${devContext}. Please ensure the backend is running.`,
       0
     );
   } finally {

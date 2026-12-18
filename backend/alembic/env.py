@@ -5,9 +5,24 @@ from sqlalchemy import engine_from_config, pool
 
 from app.core.config import settings
 from app.db.base import Base
+from app.db.session import build_engine_kwargs
+from app.models.auth_session import AuthActionToken, UserSession  # noqa: F401
+from app.models.body_metrics import BodyweightLog, BodyMeasurement, CustomMeasurementDef  # noqa: F401
 from app.models.food import Food, FoodPortion, MealEntry  # noqa: F401
+from app.models.kitchen import GroceryItem, PantryItem, UserKitchenSettings  # noqa: F401
+from app.models.planning import MealPlan, UserProgressRecord  # noqa: F401
 from app.models.profile import UserProfile  # noqa: F401
+from app.models.saved_recipe import SavedRecipe  # noqa: F401
 from app.models.user import User  # noqa: F401
+from app.models.water import WaterLog  # noqa: F401
+from app.models.workout import (  # noqa: F401
+    CustomExercise,
+    PersonalRecord,
+    WorkoutExercise,
+    WorkoutRoutine,
+    WorkoutSession,
+    WorkoutSet,
+)
 
 
 config = context.config
@@ -19,7 +34,7 @@ target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    return settings.database_url
+    return settings.normalized_alembic_database_url
 
 
 def run_migrations_offline() -> None:
@@ -42,12 +57,16 @@ def run_migrations_online() -> None:
         {},
     )
 
-    configuration["sqlalchemy.url"] = get_database_url()
+    url = get_database_url()
+    configuration["sqlalchemy.url"] = url
+    engine_kwargs = build_engine_kwargs(url, for_migrations=True)
+    connect_args = engine_kwargs.get("connect_args", {})
 
     connectable = engine_from_config(
         configuration,
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        connect_args=connect_args,
     )
 
     with connectable.connect() as connection:

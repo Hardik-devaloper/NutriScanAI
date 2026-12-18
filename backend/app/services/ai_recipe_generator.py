@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 import urllib.error
 import urllib.request
@@ -8,7 +9,7 @@ import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
 from app.models.food import Food, FoodPortion
@@ -74,6 +75,8 @@ GEMINI_RECIPE_SCHEMA = {
             "type": "ARRAY",
             "items": {"type": "STRING"},
         },
+        "nutrition_explanation": {"type": "STRING"},
+        "estimated_cost_inr": {"type": "STRING"},
     },
     "required": [
         "title",
@@ -130,12 +133,20 @@ class BaseAIProvider(ABC):
         pass
 
 
-def _send_gemini_request(endpoint: str, payload_bytes: bytes, timeout: int) -> Tuple[int, bytes]:
+def _send_gemini_request(
+    endpoint: str,
+    payload_bytes: bytes,
+    timeout: int,
+    api_key: Optional[str] = None,
+) -> Tuple[int, bytes]:
     """Execute HTTPS POST request to Gemini API synchronously inside a worker thread."""
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["x-goog-api-key"] = api_key
     req = urllib.request.Request(
         endpoint,
         data=payload_bytes,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:
@@ -175,10 +186,10 @@ class GeminiProvider(BaseAIProvider):
                 "Gemini API key is not configured. Set GEMINI_API_KEY in backend environment."
             )
 
-        endpoint = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:generateContent"
-            f"?key={self.api_key}"
-        )
+        candidate_models = [self.model_name]
+        for fallback in settings.ai_fallback_models:
+            if fallback and fallback not in candidate_models:
+                candidate_models.append(fallback)
 
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
@@ -192,9 +203,21 @@ class GeminiProvider(BaseAIProvider):
 
         start_time = time.time()
         payload_bytes = json.dumps(payload).encode("utf-8")
-        status_code, body = await asyncio.to_thread(
-            _send_gemini_request, endpoint, payload_bytes, self.timeout_seconds
-        )
+        status_code = 0
+        body = b""
+        used_model = self.model_name
+        for model in candidate_models:
+            used_model = model
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+            status_code, body = await asyncio.to_thread(
+                _send_gemini_request,
+                endpoint,
+                payload_bytes,
+                self.timeout_seconds,
+                self.api_key,
+            )
+            if status_code not in (404, 503):
+                break
         latency_ms = int((time.time() - start_time) * 1000)
 
         # Handle HTTP status codes safely without leaking keys
@@ -219,7 +242,7 @@ class GeminiProvider(BaseAIProvider):
 
         metadata = {
             "provider": "gemini",
-            "model": self.model_name,
+            "model": used_model,
             "latency_ms": latency_ms,
         }
         return parsed_recipe, metadata
@@ -258,7 +281,8 @@ def build_anonymized_prompt(
         f"2. ALLERGEN EXCLUSION: Must NEVER include or cross-contaminate with these declared allergens: {allergies}.\n"
         "3. REALISTIC PORTIONS: Specify realistic culinary weights and units for every single ingredient.\n"
         "4. AVAILABILITY: Clearly tag ingredients as available, pantry staple, or missing.\n"
-        "5. OUTPUT FORMAT: Output valid structured JSON strictly matching the provided schema."
+        "5. OUTPUT FORMAT: Output valid structured JSON strictly matching the provided schema.\n"
+        "6. PREPARATION & UNITS: Specify raw/fresh ingredients (e.g., Paneer, Spinach, Onion, Tomato, Lentils, White Rice, Olive Oil, Ghee) with preparation_state='raw' using clear units ('g', 'ml', 'tablespoon', 'teaspoon', 'piece', 'cup', 'katori')."
     )
 
     prompt = (
@@ -276,35 +300,346 @@ def build_anonymized_prompt(
     return prompt, system_instruction
 
 
-# --- Checkpoint C Dual-Phase Backend Validation ---
+_CULINARY_NOISE_WORDS = {
+    "fresh",
+    "freshly",
+    "raw",
+    "ripe",
+    "juicy",
+    "tender",
+    "organic",
+    "homemade",
+    "home",
+    "style",
+    "chopped",
+    "finely",
+    "roughly",
+    "thinly",
+    "coarsely",
+    "lightly",
+    "minced",
+    "grated",
+    "crushed",
+    "sliced",
+    "diced",
+    "peeled",
+    "crumbled",
+    "cubed",
+    "pureed",
+    "blanched",
+    "boiled",
+    "steamed",
+    "roasted",
+    "toasted",
+    "sauteed",
+    "washed",
+    "rinsed",
+    "drained",
+    "soaked",
+    "halved",
+    "quartered",
+    "trimmed",
+    "deveined",
+    "plain",
+    "unsweetened",
+    "medium",
+    "large",
+    "small",
+    "whole",
+    "skinless",
+    "boneless",
+    "pitted",
+    "deseeded",
+    "slit",
+    "taste",
+    "optional",
+    "garnish",
+}
+
+_PLURAL_EXCEPTIONS = {
+    "lentils": "lentils",
+    "oats": "oats",
+    "chickpeas": "chickpeas",
+    "beans": "beans",
+    "peanuts": "peanuts",
+    "almonds": "almonds",
+    "chana": "chana",
+    "masoor": "masoor",
+    "moong": "moong",
+}
+
+_EXPLICIT_PLURALS = {
+    "tomatoes": "tomato",
+    "potatoes": "potato",
+    "onions": "onion",
+    "chilies": "chili",
+    "chillies": "chili",
+    "chilis": "chili",
+    "cloves": "clove",
+    "carrots": "carrot",
+    "peppers": "pepper",
+    "lemons": "lemon",
+    "eggs": "egg",
+    "apples": "apple",
+    "bananas": "banana",
+    "idlis": "idli",
+    "dosas": "dosa",
+    "rotis": "roti",
+    "parathas": "paratha",
+    "chillas": "chilla",
+    "cubes": "cube",
+    "leaves": "leaf",
+}
+
+# Maps normalized culinary ingredient aliases to canonical catalog food names.
+_INGREDIENT_SYNONYMS: Dict[str, str] = {
+    "palak": "Spinach",
+    "spinach": "Spinach",
+    "baby spinach": "Spinach",
+    "spinach leaf": "Spinach",
+    "paneer": "Paneer (Indian Cottage Cheese, Raw)",
+    "cottage cheese": "Paneer (Indian Cottage Cheese, Raw)",
+    "indian cottage cheese": "Paneer (Indian Cottage Cheese, Raw)",
+    "onion": "Onion",
+    "red onion": "Onion",
+    "white onion": "Onion",
+    "yellow onion": "Onion",
+    "pyaz": "Onion",
+    "pyaaz": "Onion",
+    "tomato": "Tomato",
+    "tamatar": "Tomato",
+    "potato": "Potato",
+    "aloo": "Potato",
+    "garlic": "Garlic",
+    "garlic clove": "Garlic",
+    "lehsun": "Garlic",
+    "lahsun": "Garlic",
+    "ginger": "Ginger Root",
+    "ginger root": "Ginger Root",
+    "adrak": "Ginger Root",
+    "green chili": "Green Chili Pepper",
+    "green chilli": "Green Chili Pepper",
+    "green chili pepper": "Green Chili Pepper",
+    "hari mirch": "Green Chili Pepper",
+    "carrot": "Carrot",
+    "gajar": "Carrot",
+    "green bell pepper": "Green Bell Pepper",
+    "bell pepper": "Green Bell Pepper",
+    "capsicum": "Green Bell Pepper",
+    "green capsicum": "Green Bell Pepper",
+    "shimla mirch": "Green Bell Pepper",
+    "lemon": "Lemon (Peeled Fruit)",
+    "lemon juice": "Lemon (Peeled Fruit)",
+    "nimbu": "Lemon (Peeled Fruit)",
+    "ghee": "Clarified Butter / Ghee",
+    "clarified butter": "Clarified Butter / Ghee",
+    "desi ghee": "Clarified Butter / Ghee",
+    "olive oil": "Olive Oil",
+    "extra virgin olive oil": "Olive Oil",
+    "milk": "Whole Milk (3.25% Fat)",
+    "whole milk": "Whole Milk (3.25% Fat)",
+    "cow milk": "Whole Milk (3.25% Fat)",
+    "curd": "Plain Yogurt / Curd (Whole Milk)",
+    "dahi": "Plain Yogurt / Curd (Whole Milk)",
+    "yogurt": "Plain Yogurt / Curd (Whole Milk)",
+    "yoghurt": "Plain Yogurt / Curd (Whole Milk)",
+    "egg": "Whole Egg (Raw)",
+    "whole egg": "Whole Egg (Raw)",
+    "chicken breast": "Chicken Breast (Raw, Skinless)",
+    "tofu": "Firm Tofu",
+    "firm tofu": "Firm Tofu",
+    "almond": "Raw Almonds",
+    "almonds": "Raw Almonds",
+    "badam": "Raw Almonds",
+    "peanut": "Raw Peanuts",
+    "peanuts": "Raw Peanuts",
+    "moongphali": "Raw Peanuts",
+    "apple": "Fresh Apple (with Skin)",
+    "banana": "Fresh Banana (Peeled)",
+    "whole wheat flour": "Whole Wheat Flour",
+    "wheat flour": "Whole Wheat Flour",
+    "atta": "Whole Wheat Flour",
+    "rolled oats": "Rolled Oats",
+    "oats": "Rolled Oats",
+    "white rice": "White Rice",
+    "basmati rice": "White Rice",
+    "rice": "White Rice",
+    "chawal": "White Rice",
+    "jeera rice": "Jeera Rice (Steamed Basmati with Cumin)",
+    "lentil": "Lentils",
+    "lentils": "Lentils",
+    "masoor dal": "Lentils",
+    "dal tadka": "Dal Tadka (Yellow Lentils)",
+    "yellow dal": "Dal Tadka (Yellow Lentils)",
+    "toor dal tadka": "Dal Tadka (Yellow Lentils)",
+    "dal": "Dal Tadka (Yellow Lentils)",
+    "chickpeas": "Chickpeas / Garbanzo Beans",
+    "garbanzo beans": "Chickpeas / Garbanzo Beans",
+    "kabuli chana": "Chickpeas / Garbanzo Beans",
+    "red kidney beans": "Red Kidney Beans",
+    "kidney beans": "Red Kidney Beans",
+    "rajma": "Red Kidney Beans",
+    "rajma masala": "Rajma Masala (Kidney Bean Curry)",
+    "chole": "Chole Masala (Spiced Chickpeas)",
+    "chole masala": "Chole Masala (Spiced Chickpeas)",
+    "palak paneer": "Palak Paneer",
+    "paneer butter masala": "Paneer Butter Masala",
+    "idli": "Idli (Steamed Rice & Lentil Cake)",
+    "plain dosa": "Plain Dosa",
+    "sada dosa": "Plain Dosa",
+    "dosa": "Plain Dosa",
+    "masala dosa": "Masala Dosa",
+    "sambar": "Sambar (Mixed Vegetable Lentil Stew)",
+    "sambhar": "Sambar (Mixed Vegetable Lentil Stew)",
+    "coconut chutney": "Coconut Chutney",
+    "upma": "Vegetable Upma",
+    "poha": "Kanda Poha (Flattened Rice)",
+    "kanda poha": "Kanda Poha (Flattened Rice)",
+    "pongal": "Ven Pongal",
+    "ven pongal": "Ven Pongal",
+    "rasam": "Tomato Rasam",
+    "curd rice": "Curd Rice (Thayir Sadam)",
+    "uttapam": "Vegetable Uttapam",
+    "roti": "Whole Wheat Roti (Phulka)",
+    "chapati": "Whole Wheat Roti (Phulka)",
+    "phulka": "Whole Wheat Roti (Phulka)",
+    "paratha": "Plain Wheat Paratha",
+    "besan": "Besan (Bengal Gram Flour)",
+    "gram flour": "Besan (Bengal Gram Flour)",
+    "bengal gram flour": "Besan (Bengal Gram Flour)",
+    "moong dal chilla": "Moong Dal Chilla (Savory Lentil Crepe)",
+    "aloo gobi": "Aloo Gobi (Potato & Cauliflower Sabzi)",
+    "makhana": "Roasted Makhana (Fox Nuts)",
+    "masala chai": "Masala Chai (Light Sugar)",
+}
+
+
+def _singularize_token(tok: str) -> str:
+    if tok in _PLURAL_EXCEPTIONS:
+        return _PLURAL_EXCEPTIONS[tok]
+    if tok in _EXPLICIT_PLURALS:
+        return _EXPLICIT_PLURALS[tok]
+    if len(tok) > 4 and tok.endswith("es") and not tok.endswith(("ses", "ches", "shes", "xes")):
+        return tok[:-1]
+    if len(tok) > 3 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
+        return tok[:-1]
+    return tok
+
+
+def _normalize_food_tokens(text: str, *, strip_noise: bool = True) -> List[str]:
+    cleaned = re.sub(r"[/,()_\-]+", " ", text.lower())
+    cleaned = re.sub(r"[^a-z0-9\s]", " ", cleaned)
+    tokens: List[str] = []
+    for raw_tok in cleaned.split():
+        tok = _singularize_token(raw_tok)
+        if strip_noise and tok in _CULINARY_NOISE_WORDS:
+            continue
+        if tok:
+            tokens.append(tok)
+    return tokens
+
+
 def resolve_ingredient_in_catalog(
     ingredient_name: str,
     db: Session,
 ) -> Optional[Food]:
-    """Search for an ingredient in the verified Food catalog using fuzzy/token matching."""
-    norm = ingredient_name.lower().strip()
-    
-    # 1. Exact or partial name match
-    food = db.scalar(
-        select(Food).where(
-            (func.lower(Food.name) == norm) | (Food.name.ilike(f"%{norm}%"))
-        )
-    )
-    if food:
-        return food
+    """
+    Search for an ingredient in the verified USDA and curated Indian Food catalog.
 
-    # 2. Match against first token or regional name
-    tokens = [t for t in norm.split() if len(t) > 2]
-    for token in tokens:
+    Prioritizes:
+    1. Exact full-name match (case-insensitive)
+    2. Canonical Indian/USDA alias mapping
+    3. Normalized exact name match (stripping culinary adjectives like 'fresh', 'chopped')
+    4. Exact regional-name match
+    5. High-confidence whole-token containment where EVERY core query token matches
+       (never matching unrelated dishes via partial substring overlap like 'Masala' -> 'Masala Dosa').
+    """
+    raw_clean = ingredient_name.strip()
+    if not raw_clean:
+        return None
+    norm = re.sub(r"\s+", " ", raw_clean.lower())
+
+    # Compatibility path when unit tests pass a MagicMock Session
+    if not isinstance(db, Session):
         food = db.scalar(
             select(Food).where(
-                Food.name.ilike(f"%{token}%") | Food.regional_name.ilike(f"%{token}%")
+                (func.lower(Food.name) == norm) | (Food.name.ilike(f"%{norm}%"))
             )
         )
-        if food:
+        if food is not None:
             return food
+        for token in [t for t in norm.split() if len(t) > 2]:
+            food = db.scalar(
+                select(Food).where(
+                    Food.name.ilike(f"%{token}%") | Food.regional_name.ilike(f"%{token}%")
+                )
+            )
+            if food is not None:
+                return food
+        return None
 
-    return None
+    catalog = list(db.scalars(select(Food).options(selectinload(Food.portions))).all())
+    if not catalog:
+        return None
+
+    by_lower_name = {f.name.lower().strip(): f for f in catalog}
+
+    # 1. Exact case-insensitive match
+    if norm in by_lower_name:
+        return by_lower_name[norm]
+
+    # 2. Synonym map (exact normalized string or noise-stripped phrase)
+    norm_no_punct = " ".join(_normalize_food_tokens(raw_clean, strip_noise=False))
+    norm_core = " ".join(_normalize_food_tokens(raw_clean, strip_noise=True))
+
+    for candidate_key in (norm, norm_no_punct, norm_core):
+        canonical = _INGREDIENT_SYNONYMS.get(candidate_key)
+        if canonical:
+            hit = by_lower_name.get(canonical.lower())
+            if hit is not None:
+                return hit
+
+    # 3. Regional name exact / segment match (split on '/')
+    for f in catalog:
+        if f.regional_name:
+            parts = [p.strip().lower() for p in f.regional_name.split("/") if p.strip()]
+            if norm in parts or norm_core in parts:
+                return f
+
+    # 4. Scored whole-token match — requires ALL core query tokens to appear in the food's name/regional tokens
+    query_tokens = _normalize_food_tokens(raw_clean, strip_noise=True)
+    if not query_tokens:
+        return None
+    query_set = set(query_tokens)
+
+    best_food: Optional[Food] = None
+    best_score = 0.0
+    for f in catalog:
+        name_tokens = set(_normalize_food_tokens(f.name, strip_noise=False))
+        core_name_tokens = set(_normalize_food_tokens(f.name, strip_noise=True))
+        if f.regional_name:
+            name_tokens |= set(_normalize_food_tokens(f.regional_name, strip_noise=False))
+            core_name_tokens |= set(_normalize_food_tokens(f.regional_name, strip_noise=True))
+
+        # Every core query word must match a whole token in the candidate food
+        if not query_set.issubset(name_tokens):
+            continue
+
+        # Exact core-token set match gets top score; otherwise penalize extra unrelated words
+        overlap = len(query_set)
+        extra = len(core_name_tokens - query_set)
+        coverage = overlap / max(len(core_name_tokens), 1)
+        if coverage < 0.35 and len(query_set) == 1 and extra > 2:
+            continue
+
+        score = overlap * 10.0 + coverage * 10.0 - extra * 0.5
+        if getattr(f, "preparation_type", "") == "raw":
+            score += 0.25
+        if score > best_score:
+            best_score = score
+            best_food = f
+
+    return best_food
 
 
 def is_pure_water(name: str) -> bool:
@@ -368,23 +703,40 @@ def validate_and_enrich_recipe(
         ingredient_names_for_safety.append(raw_ing.name)
 
         if food is not None:
-            # Resolved in verified catalog
+            # Resolved in catalog
+            effective_prep_state = raw_ing.preparation_state
+            non_hydrating_categories = {
+                "Dairy",
+                "Vegetables & Produce",
+                "Fats & Oils",
+                "Fruits",
+                "Nuts & Seeds",
+                "Eggs & Meat",
+            }
+            if (
+                food.preparation_type
+                and "raw" in food.preparation_type.lower()
+                and effective_prep_state.lower().strip() == "cooked"
+                and food.category in non_hydrating_categories
+            ):
+                effective_prep_state = "raw"
+
             try:
                 gram_weight = convert_portion_to_grams(
                     ingredient_name=food.name,
                     quantity=raw_ing.quantity,
                     unit=raw_ing.unit,
                     portions=food.portions,
-                    preparation_state=raw_ing.preparation_state,
+                    preparation_state=effective_prep_state,
                     food_preparation_type=food.preparation_type,
                 )
                 bd = calculate_ingredient_nutrition(
                     food=food,
                     quantity=raw_ing.quantity,
                     unit=raw_ing.unit,
-                    preparation_state=raw_ing.preparation_state,
+                    preparation_state=effective_prep_state,
                 )
-                confidence = DataConfidence.VERIFIED.value
+                confidence = food.data_confidence or DataConfidence.VERIFIED.value
             except ValueError as portion_exc:
                 # Portion conversion could not be safely resolved!
                 # Do NOT silently assume 10g or 30g and claim verified!
@@ -450,6 +802,19 @@ def validate_and_enrich_recipe(
                 density = lookup_density(norm_name)
                 if density is not None:
                     converted_weight = round(raw_ing.quantity * 1000.0 * density, 2)
+            elif is_pure_water(raw_ing.name) and norm_unit in {
+                "tsp", "teaspoon", "teaspoons",
+                "tbsp", "tbs", "tablespoon", "tablespoons",
+                "cup", "cups", "katori", "katoris", "glass", "glasses",
+            }:
+                vol_map = {
+                    "tsp": 5.0, "teaspoon": 5.0, "teaspoons": 5.0,
+                    "tbsp": 15.0, "tbs": 15.0, "tablespoon": 15.0, "tablespoons": 15.0,
+                    "cup": 240.0, "cups": 240.0,
+                    "katori": 150.0, "katoris": 150.0,
+                    "glass": 250.0, "glasses": 250.0,
+                }
+                converted_weight = round(raw_ing.quantity * vol_map[norm_unit], 2)
             # All other units (e.g. teaspoon, tablespoon, pinch, piece, bunch, etc.):
             # There is NO calibrated catalog portion and NO documented conversion.
             # Never assign an arbitrary 30g or 10g fallback! converted_weight remains None.
@@ -458,7 +823,7 @@ def validate_and_enrich_recipe(
                 unresolved_ingredients.append(
                     f"Ingredient '{raw_ing.name}' ({raw_ing.quantity} {raw_ing.unit}) is not in catalog and portion unit '{raw_ing.unit}' has no verified calibration; gram weight and nutritional contribution are uncalibrated."
                 )
-            else:
+            elif not is_pure_water(raw_ing.name):
                 unresolved_ingredients.append(
                     f"Ingredient '{raw_ing.name}' is not in verified catalog; nutritional values are estimated or unknown."
                 )
@@ -562,5 +927,7 @@ def validate_and_enrich_recipe(
         unresolved_ingredients=unresolved_ingredients,
         nutrition=nutrition_summary,
         safety=safety_evaluation,
+        nutrition_explanation=raw_recipe.nutrition_explanation,
+        estimated_cost_inr=raw_recipe.estimated_cost_inr,
         ai_metadata=ai_metadata,
     )

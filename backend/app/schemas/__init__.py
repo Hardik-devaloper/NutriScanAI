@@ -1,5 +1,13 @@
 from app.schemas.auth import (
+    ChangePasswordRequest,
+    DeleteAccountRequest,
+    EmailVerificationConfirmRequest,
+    LogoutRequest,
     MessageResponse,
+    PasswordResetConfirmRequest,
+    PasswordResetRequest,
+    RefreshTokenRequest,
+    SessionInfoResponse,
     TokenResponse,
     UserLoginRequest,
     UserRegisterRequest,
