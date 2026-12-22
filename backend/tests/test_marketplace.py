@@ -633,6 +633,54 @@ class SmartMealMarketplaceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 seed(self.db)
 
+    def test_seed_can_provision_owner_and_customer_accounts_idempotently(self):
+        env_values = {
+            "SMARTMEAL_DEMO_MODE": "true",
+            "SMARTMEAL_CREATE_ACCOUNTS": "true",
+            "SMARTMEAL_OWNER_PROTEIN_EMAIL": "protein-owner@example.com",
+            "SMARTMEAL_OWNER_SOUTH_EMAIL": "south-owner@example.com",
+            "SMARTMEAL_OWNER_GREEN_EMAIL": "green-owner@example.com",
+            "SMARTMEAL_SEED_OWNER_PASSWORD": "TestOwnerPass!23",
+            "SMARTMEAL_SEED_CUSTOMER_EMAIL": "customer-seed@example.com",
+            "SMARTMEAL_SEED_CUSTOMER_PASSWORD": "TestCustomerPass!23",
+        }
+        with patch.dict(os.environ, env_values), patch.object(settings, "environment", "staging"):
+            self.assertEqual(seed(self.db), 3)
+            self.assertEqual(seed(self.db), 0)
+
+        for email, expected_slug in (
+            ("protein-owner@example.com", "protein-kitchen"),
+            ("south-owner@example.com", "south-indian-healthy-hub"),
+            ("green-owner@example.com", "green-bowl-cafe"),
+        ):
+            owner = self.db.scalar(select(User).where(User.email == email))
+            self.assertIsNotNone(owner)
+            self.assertTrue(owner.is_active)
+            assigned = self.db.scalar(
+                select(PartnerRestaurant)
+                .join(RestaurantMember)
+                .where(
+                    RestaurantMember.user_id == owner.id,
+                    RestaurantMember.is_active.is_(True),
+                    RestaurantMember.role == "owner",
+                )
+            )
+            self.assertIsNotNone(assigned)
+            self.assertEqual(assigned.slug, expected_slug)
+
+        customer = self.db.scalar(select(User).where(User.email == "customer-seed@example.com"))
+        self.assertIsNotNone(customer)
+
+        # Short password must be rejected when creating missing owner accounts
+        short_env = {
+            **env_values,
+            "SMARTMEAL_OWNER_PROTEIN_EMAIL": "new-short@example.com",
+            "SMARTMEAL_SEED_OWNER_PASSWORD": "short",
+        }
+        with patch.dict(os.environ, short_env), patch.object(settings, "environment", "staging"):
+            with self.assertRaises(RuntimeError):
+                seed(self.db)
+
     def test_diary_entry_stores_multiplied_totals_without_double_count_and_deduplicates(self):
         from app.api.diary import create_diary_entry
         from app.models.food import MealEntry

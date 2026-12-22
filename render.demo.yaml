@@ -5,7 +5,7 @@
 
 services:
   - type: web
-    name: NutriScanAI-Hackathon-Demo
+    name: NutriScanAI-Hackathon
     runtime: docker
     branch: hackathon-demo
     rootDir: backend

@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.security import hash_password, normalize_email
 from app.db.session import SessionLocal
 from app.models.marketplace import PartnerRestaurant, RestaurantMember, RestaurantMenuItem
 from app.models.user import User
@@ -279,15 +280,36 @@ def seed(db: Session) -> int:
                     )
                 )
 
-        owner_email = os.getenv(owner_env, "").strip().lower()
+        owner_email = normalize_email(os.getenv(owner_env, ""))
         if owner_email:
-            owner = db.scalar(
-                select(User).where(User.email == owner_email, User.is_active.is_(True))
-            )
+            create_accounts = os.getenv("SMARTMEAL_CREATE_ACCOUNTS", "false").lower() in {
+                "1",
+                "true",
+                "yes",
+            }
+            owner = db.scalar(select(User).where(User.email == owner_email))
             if owner is None:
-                raise RuntimeError(
-                    f"Configured demo owner must exist as an active account: {owner_env}"
+                if not create_accounts:
+                    raise RuntimeError(
+                        f"Configured owner account must exist: {owner_env} "
+                        "(or set SMARTMEAL_CREATE_ACCOUNTS=true with SMARTMEAL_SEED_OWNER_PASSWORD)."
+                    )
+                seed_password = os.getenv("SMARTMEAL_SEED_OWNER_PASSWORD", "")
+                if len(seed_password) < 8:
+                    raise RuntimeError(
+                        "SMARTMEAL_SEED_OWNER_PASSWORD must be at least 8 characters when SMARTMEAL_CREATE_ACCOUNTS=true."
+                    )
+                owner = User(
+                    email=owner_email,
+                    password_hash=hash_password(seed_password),
+                    full_name=f"{name} Owner",
+                    is_active=True,
                 )
+                db.add(owner)
+                db.flush()
+            elif not owner.is_active:
+                raise RuntimeError(f"Configured owner account is inactive: {owner_env}")
+
             member = db.scalar(
                 select(RestaurantMember).where(
                     RestaurantMember.restaurant_id == restaurant.id,
@@ -303,6 +325,27 @@ def seed(db: Session) -> int:
                         is_active=True,
                     )
                 )
+            else:
+                member.role = "owner"
+                member.is_active = True
+
+    customer_email = normalize_email(os.getenv("SMARTMEAL_SEED_CUSTOMER_EMAIL", ""))
+    if customer_email and os.getenv("SMARTMEAL_CREATE_ACCOUNTS", "false").lower() in {"1", "true", "yes"}:
+        customer = db.scalar(select(User).where(User.email == customer_email))
+        if customer is None:
+            customer_password = os.getenv("SMARTMEAL_SEED_CUSTOMER_PASSWORD", "")
+            if len(customer_password) < 8:
+                raise RuntimeError(
+                    "SMARTMEAL_SEED_CUSTOMER_PASSWORD must be at least 8 characters when provisioning a customer account."
+                )
+            db.add(
+                User(
+                    email=customer_email,
+                    password_hash=hash_password(customer_password),
+                    full_name="NutriScan Customer",
+                    is_active=True,
+                )
+            )
     db.commit()
     return created
 
