@@ -6,6 +6,7 @@ from app.models.planning import MealPlan, UserProgressRecord
 from app.models.profile import UserProfile
 from app.models.saved_recipe import SavedRecipe
 from app.models.user import User
+from app.models.marketplace import PartnerRestaurant, RestaurantMember, RestaurantMenuItem, RestaurantOrder, RestaurantOrderItem, RestaurantOrderStatusHistory, RestaurantCommissionEvent
 from app.models.water import WaterLog
 from app.models.workout import (
     CustomExercise,

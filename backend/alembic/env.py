@@ -14,6 +14,7 @@ from app.models.planning import MealPlan, UserProgressRecord  # noqa: F401
 from app.models.profile import UserProfile  # noqa: F401
 from app.models.saved_recipe import SavedRecipe  # noqa: F401
 from app.models.user import User  # noqa: F401
+from app.models.marketplace import PartnerRestaurant, RestaurantMember, RestaurantMenuItem, RestaurantOrder, RestaurantOrderItem, RestaurantOrderStatusHistory, RestaurantCommissionEvent  # noqa: F401
 from app.models.water import WaterLog  # noqa: F401
 from app.models.workout import (  # noqa: F401
     CustomExercise,

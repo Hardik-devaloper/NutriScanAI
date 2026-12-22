@@ -163,6 +163,18 @@ class Settings(BaseSettings):
     rate_limit_scanner_requests: int = Field(10, description="Max AI scanner requests per user per window")
     rate_limit_scanner_window_seconds: int = Field(60, description="Window duration in seconds for AI scanner")
 
+    # SmartMeal Marketplace Configuration
+    smartmeal_demo_mode: bool = Field(
+        False,
+        description="Enable fictional SmartMeal Marketplace demo mode (never active in production)",
+    )
+    marketplace_commission_rate_bps: int = Field(
+        1000,
+        ge=0,
+        le=5000,
+        description="Platform commission rate in basis points (1000 = 10%, max 50%)",
+    )
+
     # CORS configuration
     cors_origins: list[str] = Field(
         default_factory=lambda: list(_LOCAL_DEV_CORS_ORIGINS),

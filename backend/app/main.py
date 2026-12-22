@@ -16,6 +16,7 @@ from app.api.planning import router as planning_router
 from app.api.profile import router as profile_router
 from app.api.recipes import router as recipes_router
 from app.api.scanner import router as scanner_router
+from app.api.marketplace import router as marketplace_router
 from app.api.sync import router as sync_router
 from app.api.water import router as water_router
 from app.api.workouts import router as workouts_router
@@ -104,6 +105,7 @@ app.include_router(planning_router)
 app.include_router(sync_router)
 app.include_router(coach_router)
 app.include_router(scanner_router)
+app.include_router(marketplace_router, prefix="/api/v1/marketplace", tags=["marketplace"])
 
 
 @app.get("/health")

@@ -1,0 +1,48 @@
+# Separate Render Blueprint for the isolated Hackathon Demo backend.
+# Do NOT apply this to the production service `nutriscan-ai-api` (nutriscanai-nuqh.onrender.com).
+# Deploy only after `hackathon-demo` is pushed and Supabase project `rpvoewyafhutxccmfchu`
+# is migrated (`alembic upgrade head`) and seeded.
+
+services:
+  - type: web
+    name: NutriScanAI-Hackathon-Demo
+    runtime: docker
+    branch: hackathon-demo
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health/ready
+    autoDeployTrigger: commit
+    envVars:
+      - key: ENVIRONMENT
+        value: staging
+      - key: SMARTMEAL_DEMO_MODE
+        value: "true"
+      - key: MARKETPLACE_COMMISSION_RATE_BPS
+        value: "1000"
+      - key: ENABLE_API_DOCS
+        value: "true"
+      - key: BEHIND_TRUSTED_PROXY
+        value: "true"
+      - key: TRUSTED_PROXIES
+        value: '["*"]'
+      - key: WEB_CONCURRENCY
+        value: "1"
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_MODEL_NAME
+        value: gemini-3.1-flash-lite
+      - key: DB_SSL_REQUIRE
+        value: "true"
+      - key: DB_DISABLE_PREPARED_STATEMENTS
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: ALEMBIC_DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        value: '[]'
